@@ -1,0 +1,17 @@
+{
+  "when": {
+    "entity": "minecraft:sulfur_cube"
+  },
+  "fire": {
+    "burn": 0.9
+  },
+  "smoke": {
+    "color": "#8C8345",
+    "ground": 0.1,
+    "column": 1.6,
+    "linger": 1.5
+  },
+  "flash": {
+    "color": "#FFF08A"
+  }
+}

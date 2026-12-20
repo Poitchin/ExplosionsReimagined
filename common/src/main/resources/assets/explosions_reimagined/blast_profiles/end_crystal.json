@@ -1,0 +1,41 @@
+{
+  "when": {
+    "entity": "minecraft:end_crystal"
+  },
+  "fire": {
+    "amount": 1.1,
+    "burn": 0.8,
+    "sprites": "explosions_reimagined:fire_end",
+    "glow": "#4A2A55"
+  },
+  "embers": {
+    "amount": 1.8,
+    "speed": 1.25,
+    "sprite": "explosions_reimagined:ember_end"
+  },
+  "smoke": {
+    "color": "#453A4C",
+    "ground": 0.1,
+    "column": 0.6,
+    "linger": 0.8
+  },
+  "dust": 0.8,
+  "flash": {
+    "size": 1.6,
+    "color": "#F2C4FF"
+  },
+  "shockwave": {
+    "strength": 1.8,
+    "reach": 1.3,
+    "color": "#F3DCFF"
+  },
+  "sound": {
+    "crack": 1.2,
+    "accent": {
+      "sound": "minecraft:block.amethyst_cluster.break",
+      "volume": 1.5,
+      "pitch": 0.7
+    }
+  },
+  "shake": 1.15
+}

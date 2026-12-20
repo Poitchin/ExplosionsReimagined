@@ -1,0 +1,192 @@
+package com.github.poitchin.explosionsreimagined.blast;
+
+import it.unimi.dsi.fastutil.longs.Long2FloatMap;
+import it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import net.minecraft.core.BlockPos;
+import net.minecraft.util.Mth;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Picks which blocks a blast breaks, given how many. Vanilla's rays, all from one point low on the ground, dig a box with
+ * a flat floor. These start from a point lifted toward the open side, which makes the same number of blocks a bowl:
+ * wide at the rim, deepest in the middle. What a block is made of counts as in vanilla, so hard ground still gives less
+ * and obsidian still holds. With walls all around, air costs the blast less, so it runs on along the tunnel.
+ *
+ * <p>Knows nothing of the game's levels, so that it can be tested without one.
+ */
+final class Crater {
+    /** What the blast meets at a place. */
+    interface Terrain {
+        /** The block's explosion resistance, or {@link #NOTHING} for air. */
+        float resistance(BlockPos pos);
+
+        /** Whether the block there may be picked, with this much of the blast left when it gets there. */
+        boolean breakable(BlockPos pos, float power);
+    }
+
+    static final float NOTHING = -1.0F;
+    /** Vanilla's rays start with 0.7 to 1.3 times the power; no block is picked that its strongest couldn't break. */
+    private static final float STRONGEST = 1.3F;
+    private static final double LIFT = 0.2;
+    /** How much being near counts, next to how easily the blast gets there. More is rounder and deeper. */
+    private static final double ROUNDNESS = 1.5;
+    /** How ragged the rim is. */
+    private static final double RAGGED = 0.1;
+    /** In a tunnel, the share of its cost that air loses. */
+    private static final float CHANNELLED = 0.45F;
+
+    /**
+     * How walled in a blast is.
+     *
+     * @param confined 0 in the open or on open ground, 1 in a tunnel or a closed room
+     * @param open     the way out: the mean of the directions with nothing in them, shorter the more they cancel out
+     */
+    record Surroundings(double confined, Vec3 open) {
+        static Surroundings around(Vec3 center, float radius, Terrain terrain) {
+            int blocked = 0;
+            int looked = 0;
+            Vec3 open = Vec3.ZERO;
+            // Every third will do.
+            for (int i = 0; i < Rays.ALL.length; i += 3) {
+                Vec3 ray = Rays.ALL[i];
+                boolean hit = false;
+                for (double far = 0.0; far < radius * 1.5 && !hit; far += 0.5) {
+                    hit = terrain.resistance(BlockPos.containing(center.x + ray.x * far, center.y + ray.y * far, center.z + ray.z * far)) >= 0.0F;
+                }
+                looked++;
+                if (hit) {
+                    blocked++;
+                } else {
+                    open = open.add(ray);
+                }
+            }
+            return new Surroundings(Math.clamp(((double) blocked / looked - 0.66) / 0.28, 0.0, 1.0), open.scale(1.0 / looked));
+        }
+    }
+
+    private record Candidate(BlockPos pos, double score) {
+    }
+
+    private Crater() {
+    }
+
+    /** The {@code count} blocks to break, or fewer if the blast can't reach that many. */
+    static List<BlockPos> pick(Vec3 center, float radius, int count, Terrain level) {
+        Terrain terrain = remembering(level);
+        Surroundings around = Surroundings.around(center, radius, terrain);
+        Vec3 from = lifted(center, radius, around.open, terrain);
+        float budget = radius * STRONGEST;
+        double roundness = ROUNDNESS * (1.0 - around.confined);
+        DoubleNoise rim = new DoubleNoise(center);
+
+        List<Candidate> candidates = new ArrayList<>();
+        for (Long2FloatMap.Entry reached : costs(from, budget, 1.0F - CHANNELLED * (float) around.confined, terrain).long2FloatEntrySet()) {
+            BlockPos pos = BlockPos.of(reached.getLongKey());
+            float cost = reached.getFloatValue();
+            if (terrain.breakable(pos, budget - cost)) {
+                Vec3 way = Vec3.atCenterOf(pos).subtract(from);
+                double far = Math.max(way.length(), 0.01);
+                candidates.add(new Candidate(pos, (cost + roundness * far) * (1.0 + RAGGED * rim.at(way.scale(1.0 / far)))));
+            }
+        }
+        // The position breaks ties, so the same blast always digs the same crater.
+        candidates.sort(Comparator.comparingDouble(Candidate::score).thenComparing(Candidate::pos));
+        return candidates.stream().limit(count).map(Candidate::pos).toList();
+    }
+
+    /** What the cheapest ray to each block has spent on getting into it. */
+    private static Long2FloatOpenHashMap costs(Vec3 from, float budget, float airShare, Terrain terrain) {
+        Long2FloatOpenHashMap costs = new Long2FloatOpenHashMap();
+        costs.defaultReturnValue(Float.MAX_VALUE);
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (Vec3 ray : Rays.ALL) {
+            float spent = 0.0F;
+            double x = from.x;
+            double y = from.y;
+            double z = from.z;
+            while (spent < budget) {
+                pos.set(Mth.floor(x), Mth.floor(y), Mth.floor(z));
+                float resistance = terrain.resistance(pos);
+                if (resistance >= 0.0F) {
+                    spent += (resistance + 0.3F) * 0.3F;
+                    long key = pos.asLong();
+                    if (spent < budget && spent < costs.get(key)) {
+                        costs.put(key, spent);
+                    }
+                    spent += Rays.STEP_COST;
+                } else {
+                    spent += Rays.STEP_COST * airShare;
+                }
+                x += ray.x * Rays.STEP;
+                y += ray.y * Rays.STEP;
+                z += ray.z * Rays.STEP;
+            }
+        }
+        return costs;
+    }
+
+    /** The point the blast is measured from: off the ground or wall it lies against, if there is room. */
+    private static Vec3 lifted(Vec3 center, float radius, Vec3 open, Terrain terrain) {
+        double length = open.length();
+        if (length < 0.05) {
+            return center;
+        }
+        Vec3 way = open.scale(1.0 / length);
+        double wanted = radius * LIFT * Math.min(1.0, length / 0.25);
+        double far = 0.0;
+        while (far < wanted && terrain.resistance(BlockPos.containing(center.add(way.scale(far + 0.55)))) < 0.0F) {
+            far += 0.25;
+        }
+        return center.add(way.scale(Math.min(far, wanted)));
+    }
+
+    /** Many rays cross each block; the level is asked about it once. */
+    private static Terrain remembering(Terrain level) {
+        Long2FloatOpenHashMap known = new Long2FloatOpenHashMap();
+        known.defaultReturnValue(Float.NaN);
+        return new Terrain() {
+            @Override
+            public float resistance(BlockPos pos) {
+                long key = pos.asLong();
+                float resistance = known.get(key);
+                if (Float.isNaN(resistance)) {
+                    resistance = level.resistance(pos);
+                    known.put(key, resistance);
+                }
+                return resistance;
+            }
+
+            @Override
+            public boolean breakable(BlockPos pos, float power) {
+                return level.breakable(pos, power);
+            }
+        };
+    }
+
+    /** A gentle, smooth unevenness over directions, about -1..1, its own for each place. */
+    private static final class DoubleNoise {
+        private static final int WAVES = 5;
+        private final Vec3[] waves = new Vec3[WAVES];
+        private final double[] phases = new double[WAVES];
+
+        DoubleNoise(Vec3 center) {
+            RandomSource random = RandomSource.create(center.hashCode());
+            for (int i = 0; i < WAVES; i++) {
+                this.waves[i] = new Vec3(random.nextGaussian() * 2.2, random.nextGaussian() * 2.2, random.nextGaussian() * 2.2);
+                this.phases[i] = random.nextDouble() * Math.PI * 2.0;
+            }
+        }
+
+        double at(Vec3 direction) {
+            double sum = 0.0;
+            for (int i = 0; i < WAVES; i++) {
+                sum += Math.sin(this.waves[i].dot(direction) + this.phases[i]);
+            }
+            return sum / WAVES * 2.0;
+        }
+    }
+}

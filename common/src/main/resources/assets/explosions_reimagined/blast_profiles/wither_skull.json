@@ -1,0 +1,31 @@
+{
+  "when": {
+    "entity": "minecraft:wither_skull"
+  },
+  "fire": {
+    "amount": 0.8,
+    "burn": 0.8,
+    "sprites": "explosions_reimagined:fire_soul",
+    "glow": "#1F4050"
+  },
+  "embers": {
+    "amount": 0.8,
+    "sprite": "explosions_reimagined:ember_soul"
+  },
+  "smoke": {
+    "color": "#211F25",
+    "ground": 0.08,
+    "linger": 1.3
+  },
+  "dust": 0.7,
+  "flash": {
+    "size": 0.9,
+    "color": "#A8D8E8"
+  },
+  "shockwave": {
+    "strength": 0.5
+  },
+  "sound": {
+    "pitch": 0.9
+  }
+}

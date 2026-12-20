@@ -1,0 +1,39 @@
+{
+  "when": {
+    "entity": "minecraft:creeper",
+    "charged": true
+  },
+  "fire": {
+    "amount": 1.1,
+    "burn": 0.8,
+    "sprites": "explosions_reimagined:fire_soul",
+    "glow": "#1F4050"
+  },
+  "embers": {
+    "amount": 2.0,
+    "speed": 1.35,
+    "sprite": "explosions_reimagined:ember_soul"
+  },
+  "smoke": {
+    "color": "#434B55",
+    "linger": 1.2
+  },
+  "flash": {
+    "size": 1.6,
+    "color": "#BFE2FF"
+  },
+  "shockwave": {
+    "strength": 1.6,
+    "reach": 1.2,
+    "color": "#CFE9FF"
+  },
+  "sound": {
+    "thump": 1.3,
+    "accent": {
+      "sound": "minecraft:entity.lightning_bolt.impact",
+      "volume": 0.9,
+      "pitch": 1.3
+    }
+  },
+  "shake": 1.2
+}

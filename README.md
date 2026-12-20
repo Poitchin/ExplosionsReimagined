@@ -1,0 +1,106 @@
+<p align="center"><img src="docs/banner.png" alt="Explosions Reimagined" width="800"></p>
+
+<p align="center">
+  <b>Explosions that look, sound, and feel as powerful as they should.</b>
+</p>
+
+<div align="center">
+
+[![Minecraft 26.3](https://img.shields.io/badge/Minecraft-26.3-62B47A?style=flat-square)](#installation) [![Fabric](https://img.shields.io/badge/Loader-Fabric-DBD0B4?style=flat-square)](#installation) [![NeoForge](https://img.shields.io/badge/Loader-NeoForge-D7742F?style=flat-square)](#installation) [![MIT License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
+
+</div>
+
+---
+
+Explosions Reimagined overhauls Minecraft explosions with richer visuals, distance-delayed audio, camera shake, underwater effects, rounded craters, and chain-reaction mushroom clouds.
+
+**Vanilla balance stays intact:** damage, knockback, drops, and block counts match vanilla. Extra destruction options are off by default.
+
+## Features
+
+- **Visuals & audio:** Flash, fireball cooling to smoke, burning fragments, smoke column, ground-tinted dust, flying debris, and a mist shockwave. Distance-delayed sound (muffled by walls) with synced camera shake. Fire and dust travel down tunnels, and blasts are seen and heard far beyond vanilla's 64-block range (up to 288 blocks for TNT).
+- **Underwater:** Pulsing white water, rising bubbles, bottom silt, and a surface dome with falling spray. Deep blasts surface later as foam; flash dims blue and sound loses its crack.
+- **Natural craters:** Rounded bowls that reach further along tunnels and less into walls.
+- **Chains:** Nearby blasts merge into a single escalating explosion. Large chains (~27+ TNT) or single blasts with power ≥ 12 produce a full-scale flash, shockwave, thump, and mushroom cloud under open sky—capped to stay playable.
+
+### Blast types
+
+Cosmetic differences only—gameplay is unchanged:
+
+| Source | Effect |
+| --- | --- |
+| TNT | Default blast |
+| Creeper | Quicker pop, less fire, grey-green smoke |
+| Charged creeper | Blue-green fire, blue-white flash, stronger shockwave, lightning crack |
+| End crystal | Violet fire, wide pink flash, strongest shockwave, breaking crystal |
+| Respawn anchor | Long-burning violet fire, dark smoke |
+| Bed | Most fire, longest burn, thick black smoke |
+| Ghast fireball | Mostly fire and sparks |
+| Wither & skulls | Blue-green fire, black smoke |
+| Sulfur cube | Thick yellow smoke |
+
+Wind charges and modded explosions with custom sounds keep their own effects.
+
+## Installation
+
+Download the jar for your loader from [Releases](https://github.com/Poitchin/ExplosionsReimagined/releases) and put it in `mods`. Requires **Minecraft 26.3**.
+
+- **Fabric:** Fabric Loader 0.20.1+ and [Fabric API](https://modrinth.com/mod/fabric-api). [Mod Menu](https://modrinth.com/mod/modmenu) is optional for the settings button.
+- **NeoForge:** NeoForge 26.3.0.101+.
+
+| Installed on | Behavior |
+| --- | --- |
+| Both sides | Everything works |
+| Client only | Nearby effects work (except debris); craters stay vanilla |
+| Server only | Craters and game rules work; unmodded clients see vanilla explosions |
+
+## Settings
+
+Open via NeoForge's Config button, Mod Menu on Fabric, or `/explosions` (saved to `config/explosions_reimagined.json`).
+
+Tune or toggle smoke, debris, camera shake, flashes, shockwaves, mushroom clouds, and delayed sound—or switch back to vanilla effects. Respects vanilla's **Particles**, **Damage Tilt**, and **Hide Lightning Flashes** options.
+
+### Game rules
+
+Set per world in the settings screen, game rules screen, or with `/gamerule`:
+
+| Game rule | Default | Effect |
+| --- | --- | --- |
+| `explosions_reimagined:natural_craters` | on | Rounded craters |
+| `explosions_reimagined:shatter_glass` | off | Glass in line of sight shatters up to 4× power (TNT: 16 blocks) |
+| `explosions_reimagined:strip_leaves` | off | Strips leaves up to 2.5× power |
+| `explosions_reimagined:rubble` | off | Launches non-ore blocks as falling blocks instead of item drops |
+
+## Compatibility
+
+Works with **Sodium & Iris** and on **dedicated servers** (including cross-loader and unmodded clients). Found a bug? [Open an issue](https://github.com/Poitchin/ExplosionsReimagined/issues).
+
+## Blast profiles (resource packs & mods)
+
+Effects are defined in `assets/<namespace>/blast_profiles/` (override built-ins in `assets/explosions_reimagined/blast_profiles/`). All fields are optional multipliers of the default blast.
+
+<details>
+<summary>Example profile</summary>
+
+```json
+{
+  "when": { "entity": "somemod:nuke" },
+  "fire": { "amount": 1.5, "burn": 1.3, "sprites": "explosions_reimagined:fire_soul", "glow": "#1F4050" },
+  "embers": { "amount": 1, "speed": 1.2, "sprite": "explosions_reimagined:ember_soul" },
+  "smoke": { "color": "#3A3735", "ground": 0.22, "column": 1, "linger": 1.5 },
+  "dust": 1,
+  "flash": { "size": 2, "color": "#BFE2FF" },
+  "shockwave": { "strength": 1.5, "reach": 1.2, "color": "#F2F7FF" },
+  "sound": { "crack": 1, "body": 1, "thump": 1, "rumble": 1.5, "pitch": 0.8, "accent": { "sound": "minecraft:block.bell.use" } },
+  "shake": 1.5,
+  "water": { "bubbles": 1, "plume": 1.2, "steam": 1, "foam": "#EAF4F7" }
+}
+```
+
+`when` supports `entity`, `block` (both accept `#tags`), `damage`, `charged`, and `fire`; the most specific match wins. On unmodded servers, only sources that still exist on the client can be matched (e.g. creepers, not crystals or beds).
+
+</details>
+
+## License
+
+[MIT](LICENSE)

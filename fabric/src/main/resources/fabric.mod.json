@@ -1,0 +1,41 @@
+{
+    "schemaVersion": 1,
+    "id": "${mod_id}",
+    "version": "${version}",
+    "name": "${mod_name}",
+    "description": "${description}",
+    "authors": [
+        "${mod_author}"
+    ],
+    "contact": {
+        "homepage": "https://github.com/Poitchin/ExplosionsReimagined",
+        "sources": "https://github.com/Poitchin/ExplosionsReimagined",
+        "issues": "https://github.com/Poitchin/ExplosionsReimagined/issues"
+    },
+    "license": "${license}",
+    "icon": "assets/${mod_id}/icon.png",
+    "environment": "*",
+    "entrypoints": {
+        "main": [
+            "com.github.poitchin.explosionsreimagined.ExplosionsReimaginedFabric"
+        ],
+        "client": [
+            "com.github.poitchin.explosionsreimagined.ExplosionsReimaginedFabricClient"
+        ],
+        "modmenu": [
+            "com.github.poitchin.explosionsreimagined.ExplosionsReimaginedModMenu"
+        ]
+    },
+    "mixins": [
+        "${mod_id}.mixins.json"
+    ],
+    "depends": {
+        "fabricloader": ">=${fabric_loader_version}",
+        "fabric-api": "*",
+        "minecraft": "~${minecraft_version}",
+        "java": ">=${java_version}"
+    },
+    "suggests": {
+        "modmenu": "*"
+    }
+}

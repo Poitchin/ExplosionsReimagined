@@ -1,0 +1,21 @@
+{
+  "when": {
+    "entity": "minecraft:creeper"
+  },
+  "fire": {
+    "amount": 0.9,
+    "burn": 0.75
+  },
+  "embers": {
+    "amount": 0.5
+  },
+  "smoke": {
+    "color": "#56604B",
+    "column": 1.3,
+    "linger": 1.25
+  },
+  "sound": {
+    "crack": 1.1,
+    "pitch": 1.12
+  }
+}

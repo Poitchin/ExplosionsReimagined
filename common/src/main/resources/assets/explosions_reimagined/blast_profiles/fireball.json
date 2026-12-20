@@ -1,0 +1,31 @@
+{
+  "when": {
+    "entity": "minecraft:fireball"
+  },
+  "fire": {
+    "amount": 1.5,
+    "burn": 1.5
+  },
+  "embers": {
+    "amount": 2.0
+  },
+  "smoke": {
+    "linger": 0.7,
+    "column": 0.6
+  },
+  "dust": 0.6,
+  "flash": {
+    "size": 1.2,
+    "color": "#FFB45E"
+  },
+  "shockwave": {
+    "strength": 0.6
+  },
+  "sound": {
+    "pitch": 1.05,
+    "thump": 0.7
+  },
+  "water": {
+    "steam": 1.0
+  }
+}

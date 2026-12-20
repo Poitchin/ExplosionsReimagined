@@ -1,0 +1,34 @@
+{
+  "when": {
+    "block": "minecraft:respawn_anchor"
+  },
+  "fire": {
+    "amount": 1.3,
+    "burn": 1.3,
+    "sprites": "explosions_reimagined:fire_end",
+    "glow": "#4A2A55"
+  },
+  "embers": {
+    "amount": 1.6,
+    "sprite": "explosions_reimagined:ember_end"
+  },
+  "smoke": {
+    "color": "#33283B",
+    "column": 1.4
+  },
+  "flash": {
+    "size": 1.2,
+    "color": "#E8B8FF"
+  },
+  "sound": {
+    "rumble": 1.2,
+    "accent": {
+      "sound": "minecraft:block.respawn_anchor.deplete",
+      "volume": 1.2,
+      "pitch": 0.8
+    }
+  },
+  "water": {
+    "steam": 1.0
+  }
+}

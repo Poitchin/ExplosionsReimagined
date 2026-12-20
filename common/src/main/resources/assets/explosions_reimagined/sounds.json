@@ -1,0 +1,49 @@
+{
+  "blast.crack": {
+    "subtitle": "subtitles.explosions_reimagined.blast",
+    "sounds": [
+      { "name": "minecraft:entity.generic.explode", "type": "event" }
+    ]
+  },
+  "blast.body": {
+    "sounds": [
+      { "name": "minecraft:entity.generic.explode", "type": "event", "pitch": 0.6 }
+    ]
+  },
+  "blast.thump": {
+    "sounds": [
+      { "name": "minecraft:entity.lightning_bolt.impact", "type": "event", "pitch": 0.6, "volume": 0.8 }
+    ]
+  },
+  "blast.rumble": {
+    "subtitle": "subtitles.explosions_reimagined.rumble",
+    "sounds": [
+      { "name": "minecraft:entity.lightning_bolt.thunder", "type": "event", "pitch": 0.7 }
+    ]
+  },
+  "blast.bubbles": {
+    "subtitle": "subtitles.explosions_reimagined.bubbles",
+    "sounds": [
+      { "name": "minecraft:block.bubble_column.upwards_inside", "type": "event", "pitch": 0.7 },
+      { "name": "minecraft:block.bubble_column.whirlpool_inside", "type": "event", "pitch": 0.6 }
+    ]
+  },
+  "blast.splash": {
+    "subtitle": "subtitles.explosions_reimagined.splash",
+    "sounds": [
+      { "name": "minecraft:entity.player.splash.high_speed", "type": "event", "pitch": 0.55 }
+    ]
+  },
+  "blast.spray": {
+    "sounds": [
+      { "name": "minecraft:entity.generic.splash", "type": "event", "pitch": 0.75 },
+      { "name": "minecraft:entity.player.splash", "type": "event", "pitch": 0.7 }
+    ]
+  },
+  "blast.hiss": {
+    "subtitle": "subtitles.explosions_reimagined.hiss",
+    "sounds": [
+      { "name": "minecraft:block.fire.extinguish", "type": "event", "pitch": 0.6 }
+    ]
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "when": {
+    "block": "#minecraft:beds"
+  },
+  "fire": {
+    "amount": 1.35,
+    "burn": 1.6
+  },
+  "embers": {
+    "amount": 1.7
+  },
+  "smoke": {
+    "color": "#2C2725",
+    "ground": 0.12,
+    "column": 1.7,
+    "linger": 1.2
+  },
+  "dust": 0.8,
+  "flash": {
+    "size": 1.1,
+    "color": "#FFC978"
+  },
+  "water": {
+    "steam": 1.2
+  }
+}
