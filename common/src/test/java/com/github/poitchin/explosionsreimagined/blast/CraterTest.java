@@ -112,4 +112,56 @@ class CraterTest {
     void sameBlastSameCrater() {
         assertEquals(Crater.pick(ON_GROUND, TNT, 80, FIELD), Crater.pick(ON_GROUND, TNT, 80, FIELD));
     }
+
+    @Test
+    void largeCratersAreSolidBowlsWithoutRayGaps() {
+        for (float radius : new float[] {16.0F, 24.0F, 32.0F, 48.0F}) {
+            int count = vanilla(ON_GROUND, radius, FIELD, 1L).size();
+            List<BlockPos> crater = Crater.pick(ON_GROUND, radius, count, FIELD);
+            assertEquals(count, crater.size(), "radius " + radius);
+            Set<BlockPos> dug = new HashSet<>(crater);
+            assertEquals(count, dug.size(), "duplicate block at radius " + radius);
+            assertTrue(layer(crater, -1) > layer(crater, -2) && layer(crater, -2) > layer(crater, -3), "bowl taper at radius " + radius);
+            for (BlockPos pos : crater) {
+                assertTrue(pos.getY() == -1 || dug.contains(pos.above()), "overhang at " + pos + " (radius " + radius + ")");
+            }
+            // No un-broken pillar left stranded inside the crater by diverging rays.
+            int minX = crater.stream().mapToInt(BlockPos::getX).min().orElseThrow();
+            int maxX = crater.stream().mapToInt(BlockPos::getX).max().orElseThrow();
+            int minY = crater.stream().mapToInt(BlockPos::getY).min().orElseThrow();
+            int minZ = crater.stream().mapToInt(BlockPos::getZ).min().orElseThrow();
+            int maxZ = crater.stream().mapToInt(BlockPos::getZ).max().orElseThrow();
+            for (int y = -1; y >= minY; y--) {
+                for (int x = minX; x <= maxX; x++) {
+                    for (int z = minZ; z <= maxZ; z++) {
+                        BlockPos pos = new BlockPos(x, y, z);
+                        if (!dug.contains(pos)) {
+                            boolean walledIn = dug.contains(pos.north()) && dug.contains(pos.south())
+                                && dug.contains(pos.east()) && dug.contains(pos.west());
+                            assertTrue(!walledIn, "ray-gap pillar at " + pos + " (radius " + radius + ")");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void obsidianHoldsAgainstLargeBlasts() {
+        Crater.Terrain vault = terrain(p -> p.getY() >= 0 ? Crater.NOTHING : p.getX() > 2 ? 1200.0 : DIRT);
+        int count = vanilla(ON_GROUND, 24.0F, vault, 1L).size();
+        assertTrue(Crater.pick(ON_GROUND, 24.0F, count, vault).stream().noneMatch(p -> p.getX() > 2));
+    }
+
+    @Test
+    void rubbleBudgetAndPowerScaleWithBlastSize() {
+        assertEquals(24, BlastShape.rubbleLimit(4.0F));
+        assertTrue(BlastShape.rubbleLimit(16.0F) > 24);
+        assertEquals(64, BlastShape.rubbleLimit(32.0F));
+        assertEquals(64, BlastShape.rubbleLimit(48.0F));
+
+        assertEquals(1.0, BlastShape.rubblePower(4.0F), 1.0E-6);
+        assertTrue(BlastShape.rubblePower(16.0F) > 1.6);
+        assertEquals(2.2, BlastShape.rubblePower(32.0F), 1.0E-6);
+    }
 }

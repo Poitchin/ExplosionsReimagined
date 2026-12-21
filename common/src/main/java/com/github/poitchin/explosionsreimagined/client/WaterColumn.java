@@ -15,8 +15,11 @@ import net.minecraft.world.phys.Vec3;
 final class WaterColumn {
     private static final List<WaterColumn> COLUMNS = new ArrayList<>();
     private static final int MAX_COLUMNS = 3;
+    private static final float MAX_SIZE = 48.0F;
     /** How long it keeps being fed after the last blast, in ticks. */
-    private static final int FED = 20;
+    private static final int FED = 24;
+    /** Ticks over which the collapsing column rolls out its base-surge mist wall across the water. */
+    private static final int SURGE_TICKS = 8;
 
     private final ClientLevel level;
     private final double x;
@@ -26,17 +29,22 @@ final class WaterColumn {
     private final int foam;
     private float size;
     private float wanted;
+    private boolean silent;
+    private int wait;
     private int quiet;
     private float owed;
-    private boolean fallen;
+    private int surgeAge;
 
-    private WaterColumn(ClientLevel level, Vec3 center, Water water, float size, float share, BlastProfile profile) {
+    private WaterColumn(ClientLevel level, Vec3 center, Water water, float size, boolean silent, float share, BlastProfile profile) {
         this.level = level;
         this.x = center.x;
         this.z = center.z;
         this.surface = water.surface();
-        this.size = size;
-        this.wanted = size;
+        float capped = Math.min(size, MAX_SIZE);
+        this.size = capped;
+        this.wanted = capped;
+        this.silent = silent;
+        this.wait = Math.round(water.depth() / 3.0F);
         this.share = share;
         this.foam = BlastEffects.mix(water.color(), profile.water().foam(), 0.88F);
     }
@@ -45,20 +53,26 @@ final class WaterColumn {
         COLUMNS.clear();
     }
 
-    static WaterColumn rise(Minecraft minecraft, ClientLevel level, Vec3 center, Water water, float size, BlastProfile profile) {
+    static WaterColumn rise(Minecraft minecraft, ClientLevel level, Vec3 center, Water water, float size, boolean silent, BlastProfile profile) {
         float share = BoomConfig.get().smoke * BoomConfig.particleShare(minecraft);
-        if (share <= 0.0F || COLUMNS.size() >= MAX_COLUMNS) {
+        if (share <= 0.0F) {
             return null;
         }
-        WaterColumn column = new WaterColumn(level, center, water, size, share, profile);
+        if (COLUMNS.size() >= MAX_COLUMNS) {
+            COLUMNS.removeFirst();
+        }
+        WaterColumn column = new WaterColumn(level, center, water, size, silent, share, profile);
         COLUMNS.add(column);
         return column;
     }
 
     /** @param size the size of all that has gone off so far; @param quiet ticks since the last of it */
-    void feed(float size, int quiet) {
-        this.wanted = Math.min(size, 48.0F);
-        this.quiet = quiet;
+    void feed(float size, int quiet, boolean silent) {
+        this.wanted = Math.min(size, MAX_SIZE);
+        this.silent &= silent;
+        if (quiet == 0) {
+            this.quiet = 0;
+        }
     }
 
     static void tickAll(Minecraft minecraft) {
@@ -67,62 +81,96 @@ final class WaterColumn {
 
     /** How high it reaches, in blocks. */
     static double height(float size) {
-        return Math.min(size * 2.2, 70.0);
+        return Math.min(size * 2.2, 68.0);
+    }
+
+    /** Ticks after surface breach until the main column crashes back into the water and rolls out its base surge. */
+    static int fallTicks(float size) {
+        return Math.max(FED + 10, (int) Math.round(Surface.flightTicks(height(Math.min(size, MAX_SIZE))) * 0.72));
     }
 
     private boolean tick(Minecraft minecraft) {
-        this.quiet++;
         this.size += (this.wanted - this.size) * 0.07F;
+        if (this.wait > 0) {
+            this.wait--;
+            return true;
+        }
+        this.quiet++;
         RandomSource random = this.level.getRandom();
         float share = Math.min(this.share, 1.5F);
+        // Broad churning base with a thick, rounded central plume: highest in the middle, curving organically lower at the edges.
+        float baseRadius = Math.min(this.size * 0.46F, 15.5F);
         if (this.quiet < FED) {
             double height = height(this.size);
-            double fastest = Math.sqrt(2.0 * Surface.GRAVITY * height);
             int flight = Surface.flightTicks(height);
-            float wide = this.size * 0.18F;
-            this.owed += 9.0F * share;
+            // Taper speed gently over the feed window so the plume stays dense down to the waterline.
+            double tail = 1.0 - 0.34 * this.quiet / FED;
+            float baseBig = Math.min(0.95F + Mth.sqrt(this.size) * 0.30F, 2.75F);
+            this.owed += (20.0F + Math.min(this.size, 36.0F) * 0.5F) * share;
             for (; this.owed >= 1.0F; this.owed--) {
                 double angle = random.nextDouble() * Math.PI * 2.0;
-                double out = Math.sqrt(random.nextDouble()) * wide;
+                // Area-weighted radial distribution keeps the middle broad and rounded rather than a sharp spike.
+                double radial = Math.sqrt(random.nextDouble());
+                double out = radial * baseRadius;
                 double sx = this.x + Mth.cos((float) angle) * out;
                 double sz = this.z + Mth.sin((float) angle) * out;
                 if (Solids.blocks(this.level, sx, this.surface - 0.1, sz, Solids.Medium.WATER)) {
                     continue;
                 }
-                double speed = fastest * (0.7 + random.nextDouble() * 0.3);
-                float big = this.size * (0.055F + random.nextFloat() * 0.035F);
-                minecraft.particleEngine.add(new SprayParticle(this.level, sx, this.surface + 0.3, sz, Mth.cos((float) angle) * speed * 0.08, speed,
-                    Mth.sin((float) angle) * speed * 0.08, flight + 10 + random.nextInt(20), big * 0.6F, big * 1.3F, 0.1F, 0.985, Surface.GRAVITY, this.foam,
-                    0.18F));
+                // Convex dome/bell profile: broad rounded crest in the middle, sloping lower toward the outer edges,
+                // with turbulent variation so it reads as boiling water rather than a geometric cone.
+                double arch = Math.max(1.0 - radial * radial, 0.0);
+                double heightShare = 0.14 + 0.86 * Math.pow(arch, 0.85);
+                double targetHeight = height * heightShare * (0.72 + random.nextDouble() * 0.42);
+                double vy = Math.sqrt(2.0 * Surface.GRAVITY * targetHeight) * tail * 1.04;
+                double lean = 0.03 + 0.15 * radial * radial;
+                float big = baseBig * (0.85F + random.nextFloat() * 0.42F);
+                int life = Math.max((int) Math.round(flight * Math.sqrt(heightShare) * tail) + 14 + random.nextInt(16), 22);
+                minecraft.particleEngine.add(new SprayParticle(this.level, sx, this.surface + 0.3, sz, Mth.cos((float) angle) * vy * lean, vy,
+                    Mth.sin((float) angle) * vy * lean, life, big * 0.65F, big * 1.45F, 0.10F, 0.985, Surface.GRAVITY, this.foam, 0.20F));
             }
-        } else if (!this.fallen && this.quiet > FED + 25) {
-            // The column has come down: what it brings down rolls out over the water.
-            this.fallen = true;
-            int ring = BlastEffects.count(random, 60.0F * share);
+        } else if (this.quiet >= fallTicks(this.size)) {
+            // The column has crashed back down: roll a thick wall of base-surge mist and foam out over the water.
+            if (this.surgeAge == 0) {
+                Vec3 at = new Vec3(this.x, this.surface, this.z);
+                Ripple.add(this.level, at, Math.min(this.size * 3.0F, 96.0F), 0.85F,
+                    50 + Math.round(this.size * 0.8F), this.foam, 0);
+                if (!this.silent) {
+                    BoomAudio.spray(minecraft, at, this.size * 0.8F, 1.0F);
+                }
+            }
+            float mistBig = Math.min(1.1F + Mth.sqrt(this.size) * 0.32F, 2.8F);
+            int ring = BlastEffects.count(random, (14.0F + Math.min(this.size, 36.0F) * 0.4F) * share);
             for (int i = 0; i < ring; i++) {
-                double angle = Math.PI * 2.0 * (i + random.nextDouble()) / ring;
-                double speed = this.size * (0.04 + random.nextDouble() * 0.02);
-                float big = this.size * (0.065F + random.nextFloat() * 0.045F);
-                minecraft.particleEngine.add(new SprayParticle(this.level, this.x + Math.cos(angle) * this.size * 0.3, this.surface + 0.5 + random.nextDouble() * big,
-                    this.z + Math.sin(angle) * this.size * 0.3, Math.cos(angle) * speed, 0.03, Math.sin(angle) * speed, 70 + random.nextInt(40), big * 0.6F,
-                    big * 1.5F, 0.07F, 0.94, 0.002, this.foam, 0.0F));
+                double angle = Math.PI * 2.0 * (i + random.nextDouble()) / Math.max(ring, 1);
+                double startOut = baseRadius * (0.45 + 0.10 * this.surgeAge + random.nextDouble() * 0.25);
+                double sx = this.x + Math.cos(angle) * startOut;
+                double sz = this.z + Math.sin(angle) * startOut;
+                if (Solids.blocks(this.level, sx, this.surface - 0.1, sz, Solids.Medium.WATER) || Solids.at(this.level, sx, this.surface + 0.5, sz)) {
+                    continue;
+                }
+                double speed = Math.min(this.size, 36.0F) * (0.045 + random.nextDouble() * 0.025) * (1.0 - 0.05 * this.surgeAge);
+                float big = mistBig * (0.85F + random.nextFloat() * 0.4F);
+                minecraft.particleEngine.add(new SprayParticle(this.level, sx, this.surface + 0.35 + random.nextDouble() * big * 1.1, sz,
+                    Math.cos(angle) * speed, 0.035 + random.nextDouble() * 0.03, Math.sin(angle) * speed, 65 + random.nextInt(45), big * 0.65F,
+                    big * 1.6F, 0.07F, 0.945, 0.0025, this.foam, 0.0F));
             }
-            int patches = BlastEffects.count(random, 60.0F * share);
+            int patches = BlastEffects.count(random, (12.0F + Math.min(this.size, 36.0F) * 0.25F) * share);
             for (int i = 0; i < patches; i++) {
                 double angle = random.nextDouble() * Math.PI * 2.0;
-                double out = this.size * (0.08 + Math.sqrt(random.nextDouble()) * 0.35);
+                double out = baseRadius * (0.20 + Math.sqrt(random.nextDouble()) * (0.75 + 0.08 * this.surgeAge));
                 double fx = this.x + Math.cos(angle) * out;
                 double fz = this.z + Math.sin(angle) * out;
                 if (Solids.blocks(this.level, fx, this.surface - 0.1, fz, Solids.Medium.WATER)) {
                     continue;
                 }
-                double speed = this.size * (0.018 + random.nextDouble() * 0.018);
-                float big = Math.min(this.size * (0.045F + random.nextFloat() * 0.035F), 1.6F);
+                double speed = Math.min(this.size, 36.0F) * (0.022 + random.nextDouble() * 0.022);
+                float big = Math.min(this.size * (0.045F + random.nextFloat() * 0.035F), 1.8F);
                 minecraft.particleEngine.add(new FoamParticle(this.level, fx, this.surface, fz, Math.cos(angle) * speed, Math.sin(angle) * speed,
-                    95 + random.nextInt(75), big * 0.65F, big * 1.3F, this.foam));
+                    95 + random.nextInt(75), big * 0.65F, big * 1.35F, this.foam));
             }
-            Ripple.add(this.level, new Vec3(this.x, this.surface, this.z), this.size * 2.5F, 0.8F, 60, this.foam, 0);
+            this.surgeAge++;
         }
-        return !this.fallen;
+        return this.surgeAge < SURGE_TICKS;
     }
 }

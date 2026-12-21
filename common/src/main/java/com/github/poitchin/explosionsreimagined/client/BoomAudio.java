@@ -49,8 +49,8 @@ public final class BoomAudio {
     private static final int SPLASH_GAP = 4;
     private static int lastSplash = -SPLASH_GAP;
 
-    /** A sound of the water, to play from a place at a time. */
-    private record Later(Identifier sound, Vec3 at, float volume, float pitch, int when) {
+    /** A delayed sound (surface splash/spray/hiss, or rolling rumble echo), to play from a place at a time. */
+    private record Later(Identifier sound, Vec3 at, float volume, float pitch, int when, boolean surface) {
     }
 
     private static final List<Later> LATER = new ArrayList<>();
@@ -139,14 +139,16 @@ public final class BoomAudio {
     }
 
     /** A chain of explosions has grown to this size: heard over the blasts it is made of. */
-    static void surge(Minecraft minecraft, Vec3 center, float size, boolean silent, BlastProfile profile, @Nullable Water water) {
+    static boolean surge(Minecraft minecraft, Vec3 center, float size, boolean silent, BlastProfile profile, @Nullable Water water) {
         double distance = minecraft.gameRenderer.mainCamera().position().distanceTo(center);
         if (distance <= BlastServer.range(size)) {
             float wet = Water.wet(water);
             boolean through = wet > 0.5F && minecraft.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER;
             int delay = BoomConfig.get().delayedSound ? delayTicks(through ? distance / 4.0 : distance) : 0;
             WAITING.add(new Waiting(center, size, silent, profile, true, clock + delay, wet));
+            return true;
         }
+        return false;
     }
 
     /**
@@ -171,26 +173,43 @@ public final class BoomAudio {
         int when = clock + after + (BoomConfig.get().delayedSound ? delayTicks(distance) : 0);
         float pitch = (float) Math.clamp(Math.pow(4.0 / radius, 0.25), 0.7, 1.3);
         float volume = Math.min(power * 1.4F, 1.0F) * near;
-        LATER.add(new Later(SPLASH, at, volume, pitch, when));
+        LATER.add(new Later(SPLASH, at, volume, pitch, when, true));
         if (sprayAfter > 0) {
-            LATER.add(new Later(SPRAY, at, volume * 0.8F, pitch, when + sprayAfter));
+            LATER.add(new Later(SPRAY, at, volume * 0.8F, pitch, when + sprayAfter, true));
         }
         if (hiss > 0.0F) {
-            LATER.add(new Later(HISS, at, Math.min(volume * 1.5F, 1.0F) * hiss, pitch, when + 2));
+            LATER.add(new Later(HISS, at, Math.min(volume * 1.5F, 1.0F) * hiss, pitch, when + 2, true));
         }
+    }
+
+    /** The spray of a collapsing {@link WaterColumn} raining back onto the water. */
+    static void spray(Minecraft minecraft, Vec3 at, float radius, float power) {
+        if (power <= 0.02F || LATER.size() >= MAX_LATER) {
+            return;
+        }
+        double distance = minecraft.gameRenderer.mainCamera().position().distanceTo(at);
+        float near = (float) Math.clamp(1.0 - distance / (40.0 + radius * 10.0), 0.0, 1.0);
+        if (near <= 0.0F) {
+            return;
+        }
+        int when = clock + (BoomConfig.get().delayedSound ? delayTicks(distance) : 0);
+        float pitch = (float) Math.clamp(Math.pow(4.0 / radius, 0.25), 0.7, 1.3);
+        float volume = Math.min(power * 1.4F, 1.0F) * near * 0.8F;
+        LATER.add(new Later(SPRAY, at, volume, pitch, when, true));
     }
 
     static void tick(Minecraft minecraft) {
         if (!LATER.isEmpty()) {
             Vec3 ear = minecraft.gameRenderer.mainCamera().position();
-            // Little of it gets down to an ear in the water.
+            // Little of a surface splash gets down to an ear in the water.
             float under = minecraft.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER ? 0.35F : 1.0F;
             RandomSource random = minecraft.level.getRandom();
             for (Iterator<Later> it = LATER.iterator(); it.hasNext(); ) {
                 Later later = it.next();
                 if (later.when <= clock) {
                     it.remove();
-                    play(minecraft, random, later.sound, later.volume * under, later.pitch * (0.92F + random.nextFloat() * 0.16F), ear, later.at,
+                    float scale = later.surface ? under : 1.0F;
+                    play(minecraft, random, later.sound, later.volume * scale, later.pitch * (0.92F + random.nextFloat() * 0.16F), ear, later.at,
                         ear.distanceTo(later.at));
                 }
             }
@@ -219,7 +238,7 @@ public final class BoomAudio {
         float share = !blast.surge && Chain.isBigAt(blast.center) ? 0.45F : 1.0F;
         boolean inWater = minecraft.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER;
         CameraShake.jolt(Math.min(CameraShake.strength(blast.radius, distance / waterReach(blast.wet, inWater)) * blast.profile.shake() * share
-            * waterShake(blast.wet, inWater), 1.0F));
+            * waterShake(blast.wet, inWater), 1.0F), blast.radius);
         if (blast.silent) {
             return;
         }
@@ -262,7 +281,22 @@ public final class BoomAudio {
         if (wantThump && play(minecraft, random, THUMP, mix.thump * sound.thump(), pitch, ear, blast.center, distance)) {
             nextThump = clock + DEEP_GAP;
         }
-        if (wantRumble && play(minecraft, random, RUMBLE, mix.rumble * sound.rumble(), pitch, ear, blast.center, distance)) {
+        float rumble = mix.rumble * sound.rumble();
+        if (blast.surge && blast.radius >= Chain.BIG) {
+            float big = Math.clamp((blast.radius - Chain.BIG) / 36.0F, 0.0F, 1.0F);
+            float wetRumble = inWater ? 0.5F : Mth.lerp(blast.wet, 1.0F, 0.7F);
+            float nearFade = (float) Math.pow(1.0 - Math.clamp(heard, 0.0, 1.0), 1.25);
+            // Huge blasts carry deep rolling thunder even up close, plus a trailing rumble echo that grows with power.
+            rumble = Math.max(rumble, (0.28F + 0.42F * big) * nearFade * wetRumble * sound.rumble());
+            if (blast.radius >= 16.0F && LATER.size() < MAX_LATER) {
+                float echoVol = (0.30F + 0.45F * big) * nearFade * wetRumble * sound.rumble();
+                if (echoVol >= 0.02F) {
+                    int echoDelay = 10 + Math.round(big * 10.0F);
+                    LATER.add(new Later(RUMBLE, blast.center, echoVol, Math.max(pitch * 0.85F, 0.5F), clock + echoDelay, false));
+                }
+            }
+        }
+        if (wantRumble && play(minecraft, random, RUMBLE, rumble, pitch, ear, blast.center, distance)) {
             nextRumble = clock + DEEP_GAP;
         }
     }

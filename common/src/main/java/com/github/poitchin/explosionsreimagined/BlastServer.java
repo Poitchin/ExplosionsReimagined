@@ -44,9 +44,17 @@ public final class BlastServer {
         Broken explosions_reimagined$broken();
     }
 
-    /** How far away an explosion of this power is seen and heard, in blocks. TNT (4) reaches 288. */
+    /** How far away an explosion of this power is seen and heard, in blocks. TNT (4) reaches 288; huge blasts reach up to 720. */
     public static double range(float radius) {
-        return Math.clamp(96.0 + 48.0 * radius, VANILLA_RANGE, 448.0);
+        if (radius <= 6.0F) {
+            return Math.clamp(96.0 + 48.0 * radius, VANILLA_RANGE, 384.0);
+        }
+        return Math.min(384.0 + Math.sqrt(radius - 6.0) * 52.0, 720.0);
+    }
+
+    /** How far away flying block debris is worth sending, in blocks. */
+    public static double debrisRange(float radius) {
+        return Math.clamp(96.0 + 8.0 * radius, DEBRIS_RANGE, 256.0);
     }
 
     /** An ordinary explosion, going by its sound: wind charges and other mods' special ones bring their own effects. */
@@ -108,12 +116,13 @@ public final class BlastServer {
         Broken broken = ((Recorder) explosion).explosions_reimagined$broken();
         BlastPayload near = null;
         BlastPayload distant = null;
+        double debrisReach = debrisRange(explosion.radius());
         for (ServerPlayer player : level.players()) {
             double distance = player.distanceToSqr(explosion.center());
             if (distance >= reach * reach) {
                 continue;
             }
-            if (distance < DEBRIS_RANGE * DEBRIS_RANGE) {
+            if (distance < debrisReach * debrisReach) {
                 if (near == null) {
                     near = new BlastPayload(explosion.center(), explosion.radius(), silent, cause, broken.positions(), broken.states());
                 }

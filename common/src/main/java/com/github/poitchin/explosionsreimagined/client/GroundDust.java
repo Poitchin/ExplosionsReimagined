@@ -27,8 +27,8 @@ import org.jspecify.annotations.Nullable;
 final class GroundDust {
     static final int TICKS = 9;
     private static final int MAX_WAVES = 4;
-    private static final float MAX_REACH = 72.0F;
-    private static final double MAX_VIEW = 115.0;
+    private static final float MAX_REACH = 120.0F;
+    private static final double MAX_VIEW = 150.0;
     private static final double MIN_FALLOFF = 0.06;
     private static final BlockPos.MutableBlockPos POS = new BlockPos.MutableBlockPos();
 
@@ -41,6 +41,7 @@ final class GroundDust {
         final float dustReach;
         final double ground;
         final float amount;
+        final int ticks;
         int age;
 
         Wave(Vec3 center, float radius, float waveReach, float dustReach, double ground, float amount) {
@@ -50,6 +51,7 @@ final class GroundDust {
             this.dustReach = dustReach;
             this.ground = ground;
             this.amount = amount;
+            this.ticks = duration(waveReach);
         }
     }
 
@@ -116,12 +118,20 @@ final class GroundDust {
         Vec3 eye = minecraft.gameRenderer.mainCamera().position();
         for (Iterator<Wave> it = WAVES.iterator(); it.hasNext(); ) {
             Wave wave = it.next();
-            if (++wave.age >= TICKS) {
+            if (++wave.age >= wave.ticks) {
                 it.remove();
             } else {
                 sweep(minecraft.particleEngine, level, eye, wave);
             }
         }
+    }
+
+    /** How many ticks a blast front of this reach takes to roll out: {@link #TICKS} for TNT, longer for huge blasts. */
+    static int duration(float reach) {
+        if (reach <= 22.0F) {
+            return TICKS;
+        }
+        return Math.clamp(Math.round(TICKS * (float) Math.pow(reach / 22.0F, 0.65)), TICKS, 36);
     }
 
     /** Fast at first, then slowing to {@code reach} over {@code ticks}; shared with {@link Shockwave}. */
@@ -182,8 +192,8 @@ final class GroundDust {
     }
 
     private static void sweep(ParticleEngine engine, ClientLevel level, Vec3 eye, Wave wave) {
-        float prev = radiusAt(wave.waveReach, wave.age - 1, TICKS);
-        float now = Math.min(radiusAt(wave.waveReach, wave.age, TICKS), wave.dustReach);
+        float prev = radiusAt(wave.waveReach, wave.age - 1, wave.ticks);
+        float now = Math.min(radiusAt(wave.waveReach, wave.age, wave.ticks), wave.dustReach);
         float inner = Math.max(prev, wave.radius * 0.85F);
         if (now <= inner) {
             return;
@@ -195,10 +205,13 @@ final class GroundDust {
         }
         RandomSource random = level.getRandom();
         float scale = wave.radius / 4.0F;
-        float sizeScale = Mth.sqrt(Math.clamp(scale, 0.35F, 4.0F));
-        float flingScale = Mth.sqrt(Math.clamp(scale, 0.4F, 3.0F));
-        // More spots around the ring so the lifted dust reads as a continuous sweeping front rather than isolated tufts.
-        int spots = BlastEffects.count(random, (18.0F + 38.0F * midFalloff) * Mth.sqrt(Math.max(scale, 0.25F)) * Math.min(wave.amount, 1.8F));
+        float sizeScale = Mth.sqrt(Math.clamp(scale, 0.35F, 6.5F));
+        float flingScale = Mth.sqrt(Math.clamp(scale, 0.4F, 5.0F));
+        float pace = Mth.sqrt((float) TICKS / wave.ticks);
+        // Wider rings have much larger circumference, so add spots as the front moves out to keep a continuous curtain.
+        float perimeter = Math.clamp(mid / 12.0F, 1.0F, 3.0F);
+        int spots = Math.min(BlastEffects.count(random, (18.0F + 38.0F * midFalloff) * Mth.sqrt(Math.max(scale, 0.25F))
+            * Math.min(wave.amount, 1.8F) * pace * perimeter), 130);
         if (spots <= 0) {
             return;
         }

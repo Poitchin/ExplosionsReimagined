@@ -12,16 +12,16 @@
 
 ---
 
-Explosions Reimagined overhauls Minecraft explosions with richer visuals, distance-delayed audio, camera shake, underwater effects, rounded craters, and chain-reaction mushroom clouds.
+Explosions Reimagined overhauls Minecraft explosions with richer visuals, distance-delayed audio, camera shake, underwater effects, rounded craters, and mushroom clouds.
 
 **Vanilla balance stays intact:** damage, knockback, drops, and block counts match vanilla. Extra destruction options are off by default.
 
 ## Features
 
-- **Visuals & audio:** Flash, fireball cooling to smoke, burning fragments, smoke column, ground-tinted dust, flying debris, and a mist shockwave. Distance-delayed sound (muffled by walls) with synced camera shake. Fire and dust travel down tunnels, and blasts are seen and heard far beyond vanilla's 64-block range (up to 288 blocks for TNT).
-- **Underwater:** Pulsing white water, rising bubbles, bottom silt, and a surface dome with falling spray. Deep blasts surface later as foam; flash dims blue and sound loses its crack.
+- **Visuals & audio:** Flash, fireball rising into a cooling smoke plume, burning fragments, crater smoulder, shockwave-swept ground dust, flying debris, and a mist shockwave. Distance-delayed sound (muffled by walls) with synced camera shake. Fire and dust travel down tunnels, and blasts are seen and heard far beyond vanilla's 64-block range (up to 288 blocks for TNT, and up to 720 blocks for huge blasts).
+- **Underwater:** Pulsing white water, rising bubbles, bottom silt, and a surface dome with falling spray. Large underwater blasts throw up tall water plumes and a surface condensation dome; deep blasts surface later as foam, while flash dims blue and sound loses its crack.
 - **Natural craters:** Rounded bowls that reach further along tunnels and less into walls.
-- **Chains:** Nearby blasts merge into a single escalating explosion. Large chains (~27+ TNT) or single blasts with power ≥ 12 produce a full-scale flash, shockwave, thump, and mushroom cloud under open sky—capped to stay playable.
+- **Chains & high-power blasts:** Nearby blasts merge into a single escalating explosion. Large chains (~27+ TNT) or single blasts with power ≥ 12 scale up with a full flash, shockwave, rolling rumble, extended camera shake, and a rolling mushroom cloud under open sky—capped to stay playable.
 
 ### Blast types
 

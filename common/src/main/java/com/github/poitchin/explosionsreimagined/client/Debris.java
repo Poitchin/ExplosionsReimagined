@@ -96,7 +96,7 @@ public final class Debris {
         PIECES.clear();
     }
 
-    /** How many pieces to throw for one broken block, given the combined debris and particle scale (0..2). */
+    /** How many pieces to throw for one broken block, given the combined debris and particle scale (0..2.5). */
     static int piecesForBlock(RandomSource random, float amount) {
         if (amount <= 0.0F) {
             return 0;
@@ -110,7 +110,7 @@ public final class Debris {
     static void launch(Minecraft minecraft, BlastPayload payload) {
         ClientLevel level = minecraft.level;
         Vec3 center = payload.center();
-        double range = 64.0 + payload.radius() * 8.0;
+        double range = Math.min(64.0 + payload.radius() * 8.0, 256.0);
         if (level == null || payload.positions().length == 0 || PIECES.size() >= MAX_PIECES
             || minecraft.gameRenderer.mainCamera().position().distanceToSqr(center) > range * range) {
             return;
@@ -140,23 +140,28 @@ public final class Debris {
                 continue;
             }
             BlockPos pos = BlockPos.of(payload.positions()[i]);
-            // Alternating lumps and chips, scaling from 0 up to 4 per block across the 0%..200% slider.
-            int count = piecesForBlock(random, amount);
+            // Alternating lumps and chips, scaling from 0 up to 4 per block across the 0%..200% slider (and more on huge blasts).
+            float radius = payload.radius();
+            float bigScale = radius <= 8.0F ? 1.0F : Math.min(1.0F + (radius - 8.0F) * 0.05F, 2.0F);
+            int count = piecesForBlock(random, Math.min(amount * bigScale, 2.5F));
             for (int piece = 0; piece < count; piece++) {
                 if (PIECES.size() >= MAX_PIECES) {
                     return;
                 }
-                throwPiece(level, random, model, center, payload.radius(), pos, state, piece % 2 == 0);
+                throwPiece(level, random, model, center, radius, pos, state, piece % 2 == 0);
             }
         }
     }
 
     private static void throwPiece(ClientLevel level, RandomSource random, BlockModelRenderState model, Vec3 center, float radius, BlockPos pos,
         BlockState state, boolean lump) {
-        float size = lump ? 0.28F + random.nextFloat() * 0.24F : 0.12F + random.nextFloat() * 0.14F;
-        boolean trailing = lump && random.nextInt(3) == 0;
+        float chunkBoost = radius <= 8.0F ? 1.0F : Math.min(1.0F + (radius - 8.0F) * 0.02F, 1.6F);
+        float size = (lump ? 0.28F + random.nextFloat() * 0.24F : 0.12F + random.nextFloat() * 0.14F) * chunkBoost;
+        boolean trailing = lump && random.nextInt(radius >= Chain.BIG ? 2 : 3) == 0;
         int dust = trailing ? BlastEffects.mix(state.getMapColor(level, pos).col, 0x8A7460, 0.7F) : 0;
-        Piece piece = new Piece(model, size, 50 + random.nextInt(60), random, trailing ? 10 : 0, dust);
+        int dustTicks = trailing ? (radius <= 8.0F ? 10 : Math.min(10 + (int) ((radius - 8.0F) * 0.5F), 20)) : 0;
+        int life = 50 + (radius > 8.0F ? Math.min((int) ((radius - 8.0F) * 1.2F), 25) : 0) + random.nextInt(60);
+        Piece piece = new Piece(model, size, life, random, dustTicks, dust);
         piece.x = pos.getX() + 0.25 + random.nextDouble() * 0.5;
         piece.y = pos.getY() + 0.25 + random.nextDouble() * 0.5;
         piece.z = pos.getZ() + 0.25 + random.nextDouble() * 0.5;

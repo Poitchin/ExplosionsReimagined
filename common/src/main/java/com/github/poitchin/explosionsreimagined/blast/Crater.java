@@ -2,6 +2,7 @@ package com.github.poitchin.explosionsreimagined.blast;
 
 import it.unimi.dsi.fastutil.longs.Long2FloatMap;
 import it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -50,11 +51,13 @@ final class Crater {
             int blocked = 0;
             int looked = 0;
             Vec3 open = Vec3.ZERO;
-            // Every third will do.
-            for (int i = 0; i < Rays.ALL.length; i += 3) {
-                Vec3 ray = Rays.ALL[i];
+            // Every third will do; probing past 24 blocks adds no information about confinement.
+            double probe = Math.min(radius, 16.0F) * 1.5;
+            Vec3[] rays = Rays.forRadius(4.0F);
+            for (int i = 0; i < rays.length; i += 3) {
+                Vec3 ray = rays[i];
                 boolean hit = false;
-                for (double far = 0.0; far < radius * 1.5 && !hit; far += 0.5) {
+                for (double far = 0.0; far < probe && !hit; far += 0.5) {
                     hit = terrain.resistance(BlockPos.containing(center.x + ray.x * far, center.y + ray.y * far, center.z + ray.z * far)) >= 0.0F;
                 }
                 looked++;
@@ -84,7 +87,7 @@ final class Crater {
         DoubleNoise rim = new DoubleNoise(center);
 
         List<Candidate> candidates = new ArrayList<>();
-        for (Long2FloatMap.Entry reached : costs(from, budget, 1.0F - CHANNELLED * (float) around.confined, terrain).long2FloatEntrySet()) {
+        for (Long2FloatMap.Entry reached : costs(from, radius, budget, 1.0F - CHANNELLED * (float) around.confined, terrain).long2FloatEntrySet()) {
             BlockPos pos = BlockPos.of(reached.getLongKey());
             float cost = reached.getFloatValue();
             if (terrain.breakable(pos, budget - cost)) {
@@ -99,34 +102,102 @@ final class Crater {
     }
 
     /** What the cheapest ray to each block has spent on getting into it. */
-    private static Long2FloatOpenHashMap costs(Vec3 from, float budget, float airShare, Terrain terrain) {
+    private static Long2FloatOpenHashMap costs(Vec3 from, float radius, float budget, float airShare, Terrain terrain) {
         Long2FloatOpenHashMap costs = new Long2FloatOpenHashMap();
         costs.defaultReturnValue(Float.MAX_VALUE);
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-        for (Vec3 ray : Rays.ALL) {
-            float spent = 0.0F;
-            double x = from.x;
-            double y = from.y;
-            double z = from.z;
-            while (spent < budget) {
-                pos.set(Mth.floor(x), Mth.floor(y), Mth.floor(z));
-                float resistance = terrain.resistance(pos);
-                if (resistance >= 0.0F) {
-                    spent += (resistance + 0.3F) * 0.3F;
+        float airStepCost = Rays.STEP_COST * airShare;
+        for (Vec3 ray : Rays.forRadius(radius)) {
+            castRay(from, ray, budget, airStepCost, terrain, costs, pos);
+        }
+        // For large blasts, rays can separate past a block width near the rim: fire targeted rays straight through any
+        // unvisited solid block flanked on opposite sides by reached blocks so shielding stays exact with zero gaps.
+        if (radius > 10.0F) {
+            fillGaps(from, budget, airStepCost, terrain, costs, pos);
+        }
+        return costs;
+    }
+
+    private static void fillGaps(Vec3 from, float budget, float airStepCost, Terrain terrain, Long2FloatOpenHashMap costs,
+        BlockPos.MutableBlockPos pos) {
+        LongOpenHashSet checked = new LongOpenHashSet();
+        for (int pass = 0; pass < 2; pass++) {
+            int before = costs.size();
+            long[] reached = costs.keySet().toLongArray();
+            for (long key : reached) {
+                int x = BlockPos.getX(key);
+                int y = BlockPos.getY(key);
+                int z = BlockPos.getZ(key);
+                probeGap(from, x + 1, y, z, x + 2, y, z, budget, airStepCost, terrain, costs, checked, pos);
+                probeGap(from, x, y + 1, z, x, y + 2, z, budget, airStepCost, terrain, costs, checked, pos);
+                probeGap(from, x, y, z + 1, x, y, z + 2, budget, airStepCost, terrain, costs, checked, pos);
+            }
+            if (costs.size() == before) {
+                break;
+            }
+        }
+    }
+
+    private static void probeGap(Vec3 from, int gx, int gy, int gz, int ox, int oy, int oz, float budget, float airStepCost,
+        Terrain terrain, Long2FloatOpenHashMap costs, LongOpenHashSet checked, BlockPos.MutableBlockPos pos) {
+        long gap = BlockPos.asLong(gx, gy, gz);
+        if (costs.containsKey(gap) || !costs.containsKey(BlockPos.asLong(ox, oy, oz)) || !checked.add(gap)) {
+            return;
+        }
+        pos.set(gx, gy, gz);
+        float resistance = terrain.resistance(pos);
+        if (resistance < 0.0F || (resistance + 0.3F) * 0.3F >= budget) {
+            return;
+        }
+        Vec3 to = new Vec3(gx + 0.5 - from.x, gy + 0.5 - from.y, gz + 0.5 - from.z);
+        double len = to.length();
+        if (len > 1.0E-6) {
+            castRay(from, to.scale(1.0 / len), budget, airStepCost, terrain, costs, pos);
+        }
+    }
+
+    private static void castRay(Vec3 from, Vec3 ray, float budget, float airStepCost, Terrain terrain,
+        Long2FloatOpenHashMap costs, BlockPos.MutableBlockPos pos) {
+        float spent = 0.0F;
+        double x = from.x;
+        double y = from.y;
+        double z = from.z;
+        double dx = ray.x * Rays.STEP;
+        double dy = ray.y * Rays.STEP;
+        double dz = ray.z * Rays.STEP;
+        int lastX = Integer.MIN_VALUE;
+        int lastY = Integer.MIN_VALUE;
+        int lastZ = Integer.MIN_VALUE;
+        float lastResistance = NOTHING;
+        while (spent < budget) {
+            int bx = Mth.floor(x);
+            int by = Mth.floor(y);
+            int bz = Mth.floor(z);
+            if (bx != lastX || by != lastY || bz != lastZ) {
+                lastX = bx;
+                lastY = by;
+                lastZ = bz;
+                pos.set(bx, by, bz);
+                lastResistance = terrain.resistance(pos);
+                if (lastResistance >= 0.0F) {
+                    spent += (lastResistance + 0.3F) * 0.3F;
                     long key = pos.asLong();
                     if (spent < budget && spent < costs.get(key)) {
                         costs.put(key, spent);
                     }
                     spent += Rays.STEP_COST;
                 } else {
-                    spent += Rays.STEP_COST * airShare;
+                    spent += airStepCost;
                 }
-                x += ray.x * Rays.STEP;
-                y += ray.y * Rays.STEP;
-                z += ray.z * Rays.STEP;
+            } else if (lastResistance >= 0.0F) {
+                spent += (lastResistance + 0.3F) * 0.3F + Rays.STEP_COST;
+            } else {
+                spent += airStepCost;
             }
+            x += dx;
+            y += dy;
+            z += dz;
         }
-        return costs;
     }
 
     /** The point the blast is measured from: off the ground or wall it lies against, if there is room. */

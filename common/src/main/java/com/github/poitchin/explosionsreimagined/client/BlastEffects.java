@@ -97,9 +97,11 @@ final class BlastEffects {
         double distance = minecraft.gameRenderer.mainCamera().position().distanceTo(center);
 
         float shareOfCrowd = shareOfCrowd(center);
+        boolean surged = Chain.surgedAt(center);
+        boolean hasCloud = Chain.hasCloudAt(center);
         // The cloud shows the smoke of it all; that of each blast on its own only clutters the sky.
-        float linger = profile.smoke().linger() * (Chain.isBigAt(center) ? 0.45F : 1.0F);
-        flash(minecraft, level, boom, distance, shareOfCrowd);
+        float linger = profile.smoke().linger() * (hasCloud ? 0.28F : Chain.isBigAt(center) ? 0.45F : 1.0F);
+        flash(minecraft, level, boom, distance, shareOfCrowd, surged);
         Openness openness = boom.openness();
         float confined = openness == null ? 0.0F : openness.confined();
         Water water = boom.water();
@@ -112,81 +114,106 @@ final class BlastEffects {
         Ground ground = boom.ground();
         int dust = ground == null ? 0x9A9A9A : ground.color();
         int smoke = mix(profile.smoke().color(), dust, profile.smoke().ground());
-        if (BoomConfig.get().shockwave && profile.shockwave().strength() > 0.0F && shareOfCrowd > 0.4F && distance < radius * 30.0F) {
+        if (!surged && BoomConfig.get().shockwave && profile.shockwave().strength() > 0.0F && shareOfCrowd > 0.4F && distance < radius * 30.0F) {
             Shockwave.add(level, boom, 1.0F - 0.6F * confined);
         }
-        if (amount > 0.0F && profile.dust() > 0.0F && shareOfCrowd > 0.4F && distance < radius * 30.0F) {
+        if (!surged && amount > 0.0F && profile.dust() > 0.0F && shareOfCrowd > 0.4F && distance < radius * 30.0F) {
             GroundDust.add(boom, amount * profile.dust() * dry);
         }
         // Always record in SMOULDERING so shareOfCrowd() throttles crowded underwater chains too,
-        // but don't emit a lingering crater smoke column from open water or from under ice.
-        float smoulderAmount = water == null ? amount : water.capped() || water.under() >= 0.4F || ground == null ? 0.0F : amount * dry;
-        SMOULDERING.add(new Smoulder(center, radius, smoulderAmount, smoke, profile, 30 + (int) (radius * 7.0F),
+        // but don't emit a lingering crater smoke column from open water, from under ice, or under a rising mushroom cloud.
+        float smoulderAmount = water != null ? (water.capped() || water.under() >= 0.4F || ground == null ? 0.0F : amount * dry)
+            : hasCloud ? 0.0F : amount;
+        float visualRadius = Math.min(radius, Boom.MAX_RADIUS);
+        SMOULDERING.add(new Smoulder(center, visualRadius, smoulderAmount, smoke, profile, 30 + (int) (visualRadius * 7.0F),
             water == null ? Double.NaN : water.surface()));
-        Surface.schedule(minecraft, boom, amount);
+        if (!Chain.surgedWetAt(center)) {
+            Surface.schedule(minecraft, boom, amount);
+        }
         if (water != null) {
-            FIZZING.add(new Fizz(center, radius, water, amount * water.under() * profile.water().bubbles(), 40 + (int) (radius * 8.0F)));
+            FIZZING.add(new Fizz(center, visualRadius, water, amount * water.under() * profile.water().bubbles(), 40 + (int) (visualRadius * 8.0F)));
         }
         if (amount <= 0.0F) {
             return;
         }
         // Particles grow with the blast, so their number needs to grow only a little.
-        float scale = radius / 4.0F;
+        // For an instant open-air blast that raises a mushroom cloud, the cloud's cap IS the initial fireball — skip
+        // spawning a second overlapping fireball here so one continuous mass expands, lifts off, and curls into the cap.
+        boolean cloudFireball = Chain.cloudOwnsFireballAt(center, radius);
+        boolean compactFire = !cloudFireball && hasCloud && radius > 8.0F;
+        float fireRadius = compactFire ? Math.min(visualRadius, 8.0F)
+            : water != null && water.under() > 0.2F ? Math.min(visualRadius, 6.8F) : fireballRadius(visualRadius);
+        float scale = fireRadius / 4.0F;
+        float puff = puffScale(scale);
         float number = amount * Mth.sqrt(Math.max(scale, 0.25F));
         // Over ground or water, a blast goes out and up.
         double ceiling = ground == null && water == null ? -1.0 : 0.0;
         if (water != null) {
-            underWater(engine, level, boom, water, number, scale, random);
+            underWater(engine, level, boom, water, number, puff, random);
         }
 
-        for (int i = count(random, 54.0F * number * profile.fire().amount() * dry); i > 0; i--) {
-            // In a tunnel most of it rushes along.
-            boolean along = random.nextFloat() < confined * 0.75F;
-            Vec3 way = along ? openness.wayOut(random) : direction(random, ceiling);
-            // Cube root: evenly through the ball rather than bunched in the middle.
-            double reach = radius * Math.cbrt(random.nextDouble());
-            double speed = reach * 0.30 * (along ? openness.push() : 1.0);
-            float size = scale * (1.1F + random.nextFloat() * 0.7F);
-            int fire = Math.max((int) ((7 + random.nextInt(8)) * profile.fire().burn()), 1);
-            double x = center.x + way.x * 0.3 * scale;
-            double y = center.y + way.y * 0.3 * scale;
-            double z = center.z + way.z * 0.3 * scale;
-            // In a puddle or just below the waterline, the dry share of the fireball vents out above the surface.
-            if (water != null && !water.capped() && y < water.surface() + 0.15) {
-                y = water.surface() + 0.15 + random.nextDouble() * 0.25;
+        if (!cloudFireball) {
+            float fireDensity = compactFire ? 60.0F : 54.0F;
+            for (int i = count(random, fireDensity * number * profile.fire().amount() * dry); i > 0; i--) {
+                // In a tunnel most of it rushes along.
+                boolean along = random.nextFloat() < confined * 0.75F;
+                Vec3 way = along ? openness.wayOut(random) : direction(random, ceiling);
+                // Cube root: evenly through the ball rather than bunched in the middle.
+                double frac = Math.cbrt(random.nextDouble());
+                double reach = fireRadius * frac;
+                double speed = reach * (compactFire ? 0.22 : 0.30) * (along ? openness.push() : 1.0);
+                float size = puff * (1.1F + random.nextFloat() * 0.7F);
+                int fire = Math.max((int) ((7 + random.nextInt(8)) * profile.fire().burn()), 1);
+                double x = center.x + way.x * 0.3 * puff;
+                double y = center.y + way.y * 0.3 * puff;
+                double z = center.z + way.z * 0.3 * puff;
+                // In a puddle or just below the waterline, the dry share of the fireball vents out above the surface.
+                if (water != null && !water.capped() && y < water.surface() + 0.15) {
+                    y = water.surface() + 0.15 + random.nextDouble() * 0.25;
+                }
+                if (water != null && Solids.blocks(level, x, y, z, Solids.Medium.AIR)) {
+                    continue;
+                }
+                double horiz = Math.hypot(way.x, way.z) * frac;
+                double rise = fireballRise(scale, horiz, random, along);
+                engine.add(new PuffParticle(level, x, y, z, way.x * speed, way.y * speed, way.z * speed, flames, fire,
+                    fire + (int) ((34 + random.nextInt(46)) * linger),
+                    size * 0.55F, size * 1.40F, 0.24F, along ? 0.82 : 0.72, 0.0, smoke).buoyant(rise));
             }
-            if (water != null && Solids.blocks(level, x, y, z, Solids.Medium.AIR)) {
-                continue;
-            }
-            engine.add(new PuffParticle(level, x, y, z, way.x * speed, way.y * speed, way.z * speed, flames, fire,
-                fire + (int) ((24 + random.nextInt(40)) * linger),
-                size * 0.55F, size * 1.25F, 0.28F, along ? 0.82 : 0.72, 0.008 + random.nextDouble() * 0.012, smoke));
         }
 
-        for (int i = count(random, 34.0F * number * profile.embers().amount() * dry); i > 0; i--) {
+        float emberScale = Math.min(radius, 32.0F) / 4.0F;
+        float emberNumber = amount * Mth.sqrt(Math.max(emberScale, 0.25F));
+        float emberTrail = emberScale <= 1.0F ? emberScale : Math.min(1.0F + (emberScale - 1.0F) * 0.14F, 1.65F);
+        float emberSizeBoost = emberScale <= 1.0F ? 1.0F : Math.min(1.0F + (emberScale - 1.0F) * 0.08F, 1.35F);
+        int extraTrail = radius > 8.0F ? Math.min((int) ((radius - 8.0F) * 0.45F), 10) : 0;
+        int extraLife = radius > 8.0F ? Math.min((int) ((radius - 8.0F) * 0.8F), 18) : 0;
+        int streamerStep = radius >= Chain.BIG ? 3 : 5;
+        for (int i = count(random, 34.0F * emberNumber * profile.embers().amount() * dry); i > 0; i--) {
             Vec3 way = random.nextFloat() < confined * 0.8F ? openness.wayOut(random) : direction(random, ceiling);
-            double speed = (0.45 + random.nextDouble() * 0.75) * Mth.sqrt(scale) * profile.embers().speed();
-            boolean streamer = i % 5 == 0;
+            double speed = (0.45 + random.nextDouble() * 0.75) * Mth.sqrt(emberScale) * profile.embers().speed();
+            boolean streamer = i % streamerStep == 0;
             double ey = water != null && !water.capped() ? Math.max(center.y + 0.2, water.surface() + 0.2) : center.y + 0.2;
             engine.add(new EmberParticle(level, center.x, ey, center.z, way.x * speed, way.y * speed * 0.8 + 0.22, way.z * speed,
-                profile.embers().sprite(), flames, 18 + random.nextInt(26), streamer ? 0.16F : 0.08F + random.nextFloat() * 0.06F, streamer ? 13 : 0, Math.min(scale, 1.0F), smoke));
+                profile.embers().sprite(), flames, 18 + extraLife + random.nextInt(26),
+                (streamer ? 0.16F : 0.08F + random.nextFloat() * 0.06F) * emberSizeBoost, streamer ? 13 + extraTrail : 0, emberTrail, smoke));
         }
 
         if (ground != null && water != null && ground.y() < water.surface()) {
-            silt(engine, level, boom, ground, water, number, scale, random);
-        } else if (ground != null) {
+            silt(engine, level, boom, ground, water, number, puff, random);
+        } else if (ground != null && !Chain.surgedOpenAt(center)) {
             int light = mix(dust, 0xFFFFFF, 0.25F);
             int ring = count(random, 40.0F * number * profile.dust());
             for (int i = 0; i < ring; i++) {
                 double angle = Math.PI * 2.0 * (i + random.nextDouble()) / ring;
-                double speed = radius * (0.13 + random.nextDouble() * 0.09);
+                double speed = fireRadius * (0.13 + random.nextDouble() * 0.09);
                 if (random.nextFloat() < confined * 0.85F) {
                     Vec3 way = openness.wayOut(random);
                     angle = Math.atan2(way.z, way.x);
                     speed *= openness.push();
                 }
-                double out = radius * 0.35;
-                float size = scale * (0.5F + random.nextFloat() * 0.35F);
+                double out = fireRadius * 0.35;
+                float size = puff * (0.5F + random.nextFloat() * 0.35F);
                 engine.add(new PuffParticle(level, center.x + Math.cos(angle) * out, ground.y() + 0.25 + random.nextDouble() * 0.3,
                     center.z + Math.sin(angle) * out, Math.cos(angle) * speed, 0.02 + random.nextDouble() * 0.04, Math.sin(angle) * speed,
                     24 + random.nextInt(26), size * 0.5F, size * 1.5F, 0.16F, 0.87, 0.001, light));
@@ -200,7 +227,7 @@ final class BlastEffects {
      */
     private static void underWater(ParticleEngine engine, ClientLevel level, Boom boom, Water water, float number, float scale, RandomSource random) {
         Vec3 center = boom.center();
-        float radius = boom.radius();
+        float radius = Math.min(boom.radius(), 12.0F);
         float wet = water.under();
         int churn = mix(water.color(), boom.profile().water().foam(), 0.8F);
         // Only deeply submerged gas bubbles oscillate; shallow ones vent straight through the surface.
@@ -237,7 +264,7 @@ final class BlastEffects {
     /** Silt stirred up from the bed of the water, rolling out slowly and hanging in it. */
     private static void silt(ParticleEngine engine, ClientLevel level, Boom boom, Ground ground, Water water, float number, float scale, RandomSource random) {
         Vec3 center = boom.center();
-        float radius = boom.radius();
+        float radius = Math.min(boom.radius(), 12.0F);
         int color = mix(mix(ground.color(), 0xFFFFFF, 0.25F), water.color(), 0.2F);
         // Keep silt sized to the water column above the bed so it doesn't poke out of a shallow puddle.
         double headroom = Math.max(water.surface() - ground.y(), 0.25);
@@ -267,27 +294,39 @@ final class BlastEffects {
         }
     }
 
+    /** Effective blast radius for a surge's shockwave, ground dust, and surface plume (monotonic across {@link Chain#BIG}). */
+    static float surgeRadius(float size, boolean single) {
+        float visual = Math.min(size, 48.0F);
+        return single ? Math.min(visual, 40.0F) : visual * 0.8F;
+    }
+
     /** What a chain of explosions adds each time it has grown a good deal: a flash, a wave and a wall of dust of its own size. */
     static void surge(Minecraft minecraft, ClientLevel level, Vec3 center, float size, boolean silent, BlastProfile profile, boolean open,
-        @Nullable Water water) {
+        @Nullable Water water, @Nullable Ground knownGround, boolean hasColumn, boolean single) {
+        float visual = Math.min(size, 48.0F);
         double distance = minecraft.gameRenderer.mainCamera().position().distanceTo(center);
         if (BoomConfig.get().flash && !minecraft.options.hideLightningFlash().get() && profile.flash().size() > 0.0F && inSight(minecraft, level, center)) {
             // Under water, a dim glow in it.
             int color = water == null ? profile.flash().color() : mix(0, mix(profile.flash().color(), 0x9FE8FF, 0.7F), 0.45F);
-            Flash.add(center.add(0.0, size * 0.2, 0.0), size * 4.0F * profile.flash().size() * (water == null ? 1.0F : 0.7F), color);
+            int flashTicks = Math.clamp(Math.round(5.0F + visual * 0.16F), 7, 11);
+            float flashSize = visual * (single ? 4.8F : 4.0F) * profile.flash().size() * (water == null ? 1.0F : 0.7F);
+            Flash.add(center.add(0.0, visual * 0.2, 0.0), flashSize, color, flashTicks);
         }
-        Ground ground = Ground.under(level, center, Math.min(size, 24.0F));
+        Ground ground = knownGround != null ? knownGround : Ground.under(level, center, Math.min(visual, 24.0F));
         float amount = Math.min(BoomConfig.get().smoke * BoomConfig.particleShare(minecraft), 1.5F);
-        Boom whole = new Boom(center, size * 0.8F, silent, profile, ground, null, water);
-        if (BoomConfig.get().shockwave && profile.shockwave().strength() > 0.0F && distance < size * 30.0F) {
+        Boom whole = new Boom(center, surgeRadius(size, single), silent, profile, ground, null, water);
+        if (BoomConfig.get().shockwave && profile.shockwave().strength() > 0.0F && distance < visual * 30.0F) {
             Shockwave.surge(level, whole);
+            if (water != null && !water.capped() && water.depth() < visual * 1.5F) {
+                Shockwave.condensation(level, whole);
+            }
         }
         if (water != null) {
-            // A dome and plume of its own size break the surface.
-            Surface.schedule(minecraft, whole, amount);
+            // A dome and slick break the surface; a WaterColumn takes over the main plume when active.
+            Surface.schedule(minecraft, whole, amount, hasColumn);
             return;
         }
-        if (amount > 0.0F && profile.dust() > 0.0F && distance < size * 30.0F) {
+        if (amount > 0.0F && profile.dust() > 0.0F && distance < visual * 30.0F) {
             GroundDust.surge(whole, amount * profile.dust());
         }
         if (ground == null || !open) {
@@ -295,18 +334,19 @@ final class BlastEffects {
         }
         RandomSource random = level.getRandom();
         int light = mix(ground.color(), 0xFFFFFF, 0.2F);
-        int ring = count(random, 70.0F * amount * profile.dust());
+        float skirt = 70.0F + Math.max(visual - 12.0F, 0.0F) * 2.0F;
+        int ring = count(random, skirt * amount * profile.dust());
         for (int i = 0; i < ring; i++) {
             double angle = Math.PI * 2.0 * (i + random.nextDouble()) / ring;
-            double speed = size * (0.055 + random.nextDouble() * 0.035);
-            float big = size * (0.07F + random.nextFloat() * 0.05F);
-            minecraft.particleEngine.add(new PuffParticle(level, center.x + Math.cos(angle) * size * 0.4, ground.y() + 0.5 + random.nextDouble() * big,
-                center.z + Math.sin(angle) * size * 0.4, Math.cos(angle) * speed, 0.02 + random.nextDouble() * 0.05, Math.sin(angle) * speed,
+            double speed = visual * (0.055 + random.nextDouble() * 0.035);
+            float big = Math.min(visual * (0.07F + random.nextFloat() * 0.05F), 3.0F);
+            minecraft.particleEngine.add(new PuffParticle(level, center.x + Math.cos(angle) * visual * 0.4, ground.y() + 0.5 + random.nextDouble() * big,
+                center.z + Math.sin(angle) * visual * 0.4, Math.cos(angle) * speed, 0.02 + random.nextDouble() * 0.05, Math.sin(angle) * speed,
                 45 + random.nextInt(45), big * 0.6F, big * 1.7F, 0.06F, 0.94, 0.001, light));
         }
     }
 
-    private static void flash(Minecraft minecraft, ClientLevel level, Boom boom, double distance, float shareOfCrowd) {
+    private static void flash(Minecraft minecraft, ClientLevel level, Boom boom, double distance, float shareOfCrowd, boolean surged) {
         if (!BoomConfig.get().flash || minecraft.options.hideLightningFlash().get()) {
             return;
         }
@@ -319,13 +359,14 @@ final class BlastEffects {
         float through = water == null ? 1.0F : Math.clamp(1.0F - water.depth() / (boom.radius() * 2.5F), 0.0F, 1.0F);
         float size = look.size() * (1.0F - wet + wet * (0.55F + 0.25F * through));
         float bright = 1.0F - wet + wet * (0.3F + 0.5F * through);
-        if (look.size() > 0.0F && shareOfCrowd > 0.5F && inSight(minecraft, level, center)) {
-            Flash.add(center.add(0.0, 0.3, 0.0), boom.radius() * 5.0F * size, mix(0, mix(look.color(), 0x9FE8FF, wet * 0.7F), bright));
+        if (!surged && look.size() > 0.0F && shareOfCrowd > 0.5F && inSight(minecraft, level, center)) {
+            Flash.add(center.add(0.0, 0.3, 0.0), Math.min(boom.radius(), Boom.MAX_RADIUS) * 5.0F * size,
+                mix(0, mix(look.color(), 0x9FE8FF, wet * 0.7F), bright));
         }
         // Near and in the open, the surroundings light up too, as they do for lightning.
         if (wet < 0.5F && distance < boom.radius() * 16.0F && clock - lastSkyFlash >= SKY_FLASH_GAP && level.canSeeSky(BlockPos.containing(center).above())) {
             lastSkyFlash = clock;
-            level.setSkyFlashTime(2);
+            level.setSkyFlashTime(surged && boom.radius() >= Chain.BIG ? 4 : 2);
         }
     }
 
@@ -347,28 +388,33 @@ final class BlastEffects {
         Surface.tick(minecraft, level);
         for (Iterator<Smoulder> it = SMOULDERING.iterator(); it.hasNext(); ) {
             Smoulder crater = it.next();
-            if (crater.age++ >= crater.ticks) {
+            int age = crater.age++;
+            if (age >= crater.ticks) {
                 it.remove();
                 continue;
             }
             if (crater.amount <= 0.0F) {
                 continue;
             }
-            float scale = crater.radius / 4.0F;
-            float fading = 1.0F - (float) crater.age / crater.ticks;
-            for (int i = count(random, 1.5F * crater.amount * crater.profile.smoke().column() * (0.35F + 0.65F * fading)); i > 0; i--) {
+            // Wait for the main fireball to begin lifting off, then trail soft wisps out of the hot crater behind it.
+            float rate = smoulderRate(age, crater.ticks);
+            if (rate <= 0.0F) {
+                continue;
+            }
+            float scale = puffScale(crater.radius / 4.0F);
+            for (int i = count(random, 0.75F * crater.amount * crater.profile.smoke().column() * rate); i > 0; i--) {
                 double angle = random.nextDouble() * Math.PI * 2.0;
-                double out = Math.sqrt(random.nextDouble()) * crater.radius * 0.45;
-                double y = crater.center.y + random.nextDouble() * scale;
+                double out = Math.sqrt(random.nextDouble()) * crater.radius * 0.40;
+                double y = crater.center.y - 0.25 * scale + random.nextDouble() * 0.85 * scale;
                 if (!Double.isNaN(crater.waterSurface)) {
                     y = Math.max(y, crater.waterSurface + 0.15);
                 }
-                float size = scale * (0.7F + random.nextFloat() * 0.5F);
+                float size = scale * (0.45F + random.nextFloat() * 0.35F);
                 minecraft.particleEngine.add(new PuffParticle(level, crater.center.x + Math.cos(angle) * out, y,
-                    crater.center.z + Math.sin(angle) * out, (random.nextDouble() - 0.5) * 0.03, 0.10 + random.nextDouble() * 0.10,
-                    (random.nextDouble() - 0.5) * 0.03, Sprites.flames(crater.profile.fire()), crater.age < 6 ? 4 : 0,
-                    (int) ((55 + random.nextInt(50)) * crater.profile.smoke().linger()), size * 0.6F, size * 1.9F, 0.035F, 0.965,
-                    0.004, crater.color));
+                    crater.center.z + Math.sin(angle) * out, (random.nextDouble() - 0.5) * 0.025, 0.055 + random.nextDouble() * 0.055,
+                    (random.nextDouble() - 0.5) * 0.025,
+                    (int) ((45 + random.nextInt(45)) * crater.profile.smoke().linger()), size * 0.55F, size * 1.45F, 0.035F, 0.965,
+                    0.002, crater.color));
             }
         }
     }
@@ -428,6 +474,34 @@ final class BlastEffects {
         double angle = random.nextDouble() * Math.PI * 2.0;
         double flat = Math.sqrt(Math.max(1.0 - y * y, 0.0));
         return new Vec3(Math.cos(angle) * flat, y, Math.sin(angle) * flat);
+    }
+
+    /** Buoyant upward drift for fireball smoke: hotter core rises faster than outer rim, and scales gently with blast size. */
+    static double fireballRise(float scale, double horiz, RandomSource random, boolean along) {
+        double sizeBoost = Mth.sqrt(Math.max(scale, 0.35F));
+        double core = 1.0 - 0.55 * Math.clamp(horiz, 0.0, 1.0);
+        double base = (0.085 + random.nextDouble() * 0.045) * sizeBoost * (0.55 + 0.75 * core);
+        return along ? base * 0.65 : base;
+    }
+
+    /** Delayed crater after-smoulder envelope: silent while the fireball fills the pit, then ramps in softly and fades out. */
+    static float smoulderRate(int age, int ticks) {
+        if (age < 8 || age >= ticks) {
+            return 0.0F;
+        }
+        float ramp = Math.min((age - 7) / 8.0F, 1.0F);
+        float fade = 1.0F - (float) (age - 8) / Math.max(ticks - 8, 1);
+        return ramp * fade;
+    }
+
+    /** Softens non-cloud fireball spread above charged-creeper scale so power 8–11 stays dense and never overshadows power-12 mushroom clouds. */
+    static float fireballRadius(float radius) {
+        return radius <= 6.0F ? radius : 6.0F + Math.min(radius - 6.0F, 12.0F) * 0.32F;
+    }
+
+    /** Softens sprite size above charged-creeper scale so huge blasts stay crisp instead of giant blocky quads. */
+    static float puffScale(float scale) {
+        return scale <= 1.5F ? scale : Math.min(1.5F + Mth.sqrt(scale - 1.5F) * 0.75F, 2.65F);
     }
 
     static int count(RandomSource random, float wanted) {

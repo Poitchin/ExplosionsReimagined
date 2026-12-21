@@ -17,6 +17,7 @@ public final class CameraShake {
 
     private static float jolt;
     private static float oldJolt;
+    private static float decay = DECAY;
     private static int clock;
 
     private CameraShake() {
@@ -25,6 +26,15 @@ public final class CameraShake {
     static void clear() {
         jolt = 0.0F;
         oldJolt = 0.0F;
+        decay = DECAY;
+    }
+
+    /** Per-tick decay for a blast of this power: TNT dies away in ~1.1s, huge blasts roll on up to ~3s. */
+    static float decayFor(float radius) {
+        if (radius <= 6.0F) {
+            return DECAY;
+        }
+        return Math.max(DECAY / (1.0F + Mth.sqrt((radius - 6.0F) / 6.0F) * 0.72F), 0.015F);
     }
 
     /** How hard a blast of this power jolts someone this far away, 0..1. TNT is felt out to about 60 blocks. */
@@ -35,13 +45,25 @@ public final class CameraShake {
     }
 
     static void jolt(float strength) {
+        jolt(strength, 4.0F);
+    }
+
+    static void jolt(float strength, float radius) {
+        if (strength <= 0.0F) {
+            return;
+        }
+        float rate = decayFor(radius);
+        decay = jolt <= 0.0F ? rate : Math.min(decay, rate);
         jolt = Math.min(Math.max(jolt, strength) + Math.min(jolt, strength) * 0.3F, 1.0F);
     }
 
     static void tick() {
         clock++;
         oldJolt = jolt;
-        jolt = Math.max(jolt - DECAY, 0.0F);
+        jolt = Math.max(jolt - decay, 0.0F);
+        if (jolt <= 0.0F) {
+            decay = DECAY;
+        }
     }
 
     /** Turns the camera for this frame; true if it did. */

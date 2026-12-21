@@ -22,6 +22,8 @@ import net.minecraft.world.phys.Vec3;
 public final class Ripple {
     private static final int SEGMENTS = 64;
     private static final int MAX_RINGS = 6;
+    /** Cap on ring reach so huge blasts don't stall the client tick raymarching hundreds of blocks of water. */
+    private static final float MAX_REACH = 100.0F;
     /** Just over the water, so it isn't lost in it. */
     private static final double LIFT = 0.03;
 
@@ -78,13 +80,15 @@ public final class Ripple {
         if (strength <= 0.02F) {
             return;
         }
+        reach = Math.min(reach, MAX_REACH);
+        float step = Math.clamp(reach / 64.0F, 0.75F, 1.0F);
         float[] limit = new float[SEGMENTS];
         for (int i = 0; i < SEGMENTS; i++) {
             float angle = Mth.TWO_PI * i / SEGMENTS;
             float dx = Mth.cos(angle);
             float dz = Mth.sin(angle);
             float far = 0.0F;
-            for (float d = 0.5F; d <= reach; d += 0.75F) {
+            for (float d = 0.5F; d <= reach; d += step) {
                 double x = at.x + dx * d;
                 double z = at.z + dz * d;
                 if (Solids.blocks(level, x, at.y - 0.1, z, Solids.Medium.WATER) || Solids.at(level, x, at.y + 0.1, z)) {

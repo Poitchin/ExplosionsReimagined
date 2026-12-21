@@ -3,6 +3,7 @@ package com.github.poitchin.explosionsreimagined.client;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.github.poitchin.explosionsreimagined.BlastServer;
 import org.junit.jupiter.api.Test;
 
 /** How shake and sound change with distance. */
@@ -89,5 +90,28 @@ class FeelTest {
         assertTrue(BoomAudio.waterShake(1.0F, false) < 1.0F);
         assertTrue(BoomAudio.waterShake(0.0F, true) < 1.0F);
         assertTrue(BoomAudio.waterReach(1.0F, true) > BoomAudio.waterReach(1.0F, false));
+    }
+
+    @Test
+    void rangeAndShakeDurationScaleUpForHighPowerBlasts() {
+        // TNT and charged creeper stay at their baseline ranges.
+        assertEquals(288.0, BlastServer.range(4.0F), 1.0E-6);
+        assertEquals(384.0, BlastServer.range(6.0F), 1.0E-6);
+        // High-power blasts keep growing monotonically up to the 720-block cap.
+        assertTrue(BlastServer.range(16.0F) > BlastServer.range(12.0F));
+        assertTrue(BlastServer.range(32.0F) > BlastServer.range(16.0F));
+        assertTrue(BlastServer.range(48.0F) > BlastServer.range(32.0F));
+        assertEquals(720.0, BlastServer.range(96.0F), 1.0E-6);
+
+        // Debris range stays 128 for TNT and scales up to 256 for huge blasts.
+        assertEquals(128.0, BlastServer.debrisRange(4.0F), 1.0E-6);
+        assertTrue(BlastServer.debrisRange(16.0F) > 128.0);
+        assertEquals(256.0, BlastServer.debrisRange(32.0F), 1.0E-6);
+
+        // Camera shake decay slows down for high-power blasts so they rumble longer.
+        assertEquals(CameraShake.decayFor(4.0F), CameraShake.decayFor(6.0F), 1.0E-6F);
+        assertTrue(CameraShake.decayFor(16.0F) < CameraShake.decayFor(4.0F));
+        assertTrue(CameraShake.decayFor(32.0F) < CameraShake.decayFor(16.0F));
+        assertTrue(CameraShake.decayFor(48.0F) >= 0.015F);
     }
 }

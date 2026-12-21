@@ -25,7 +25,7 @@ public final class BoomConfig {
     public boolean flash = true;
     /** The shell of misty air racing outward. */
     public boolean shockwave = true;
-    /** The cloud that rises from dozens of TNT going off together. */
+    /** The cloud that rises from huge explosions or dozens of TNT going off together. */
     public boolean mushroomClouds = true;
     /** How much fire, smoke and dust, 0 to 2. Also scaled by the game's Particles setting. */
     public float smoke = 1.0F;

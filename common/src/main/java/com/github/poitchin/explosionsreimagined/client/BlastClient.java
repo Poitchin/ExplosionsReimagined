@@ -142,7 +142,9 @@ public final class BlastClient {
             Chain.feed(minecraft, minecraft.level, PENDING);
             for (Boom boom : Boom.merge(PENDING)) {
                 BlastEffects.start(minecraft, minecraft.level, boom);
-                BoomAudio.schedule(minecraft, boom);
+                if (!Chain.surgedAudioAt(boom.center())) {
+                    BoomAudio.schedule(minecraft, boom);
+                }
             }
             PENDING.clear();
         }

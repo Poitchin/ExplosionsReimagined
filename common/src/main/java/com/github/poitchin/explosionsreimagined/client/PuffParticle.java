@@ -33,6 +33,7 @@ class PuffParticle extends SingleQuadParticle {
     private final double drag;
     private final double lift;
     private final float spin;
+    private double rise;
     private Solids.Medium medium = Solids.Medium.AIR;
 
     /**
@@ -82,6 +83,24 @@ class PuffParticle extends SingleQuadParticle {
         return this;
     }
 
+    /**
+     * Gives the puff a buoyant upward drift speed that survives strong initial blast drag and eases off as the smoke
+     * cools, so a fireball lifts into its own rising plume instead of stalling on the ground.
+     */
+    PuffParticle buoyant(double rise) {
+        this.rise = rise;
+        return this;
+    }
+
+    static double nextVerticalSpeed(double yd, double drag, double rise, int age, int lifetime) {
+        if (rise > 0.0) {
+            float hot = Math.clamp(1.0F - (float) age / Math.max(lifetime, 1), 0.0F, 1.0F);
+            double target = rise * (0.25 + 0.75 * hot);
+            return target + (yd - target) * drag;
+        }
+        return yd * drag;
+    }
+
     @Override
     public void tick() {
         this.xo = this.x;
@@ -92,10 +111,12 @@ class PuffParticle extends SingleQuadParticle {
             this.remove();
             return;
         }
-        this.yd += this.lift;
+        if (this.rise <= 0.0) {
+            this.yd += this.lift;
+        }
         this.drift();
         this.xd *= this.drag;
-        this.yd *= this.drag;
+        this.yd = nextVerticalSpeed(this.yd, this.drag, this.rise, this.age, this.lifetime);
         this.zd *= this.drag;
         this.roll += this.spin;
         this.look();

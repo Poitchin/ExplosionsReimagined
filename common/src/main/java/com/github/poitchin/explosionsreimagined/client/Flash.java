@@ -66,12 +66,14 @@ public final class Flash {
         final Vec3 center;
         final float size;
         final int color;
+        final int ticks;
         int age;
 
-        Glow(Vec3 center, float size, int color) {
+        Glow(Vec3 center, float size, int color, int ticks) {
             this.center = center;
             this.size = size;
             this.color = color;
+            this.ticks = ticks;
         }
     }
 
@@ -85,12 +87,17 @@ public final class Flash {
     }
 
     static void add(Vec3 center, float size, int color) {
-        GLOWS.add(new Glow(center, size, color));
+        add(center, size, color, TICKS);
+    }
+
+    static void add(Vec3 center, float size, int color, int ticks) {
+        GLOWS.add(new Glow(center, size, color, Math.max(ticks, 1)));
     }
 
     static void tick() {
         for (Iterator<Glow> it = GLOWS.iterator(); it.hasNext(); ) {
-            if (++it.next().age >= TICKS) {
+            Glow glow = it.next();
+            if (++glow.age >= glow.ticks) {
                 it.remove();
             }
         }
@@ -153,7 +160,7 @@ public final class Flash {
         for (Glow glow : GLOWS) {
             Vec3 way = glow.center.subtract(eye);
             float nearer = (float) Math.min(IN_FRONT / Math.max(way.length(), 0.01), 1.0);
-            float left = Math.clamp(1.0F - (glow.age + partialTick) / TICKS, 0.0F, 1.0F);
+            float left = Math.clamp(1.0F - (glow.age + partialTick) / glow.ticks, 0.0F, 1.0F);
             drawn.add(new Drawn((float) way.x * nearer, (float) way.y * nearer, (float) way.z * nearer, glow.size * nearer, left * left, glow.color,
                 new Quaternionf(camera.rotation())));
         }

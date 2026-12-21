@@ -61,4 +61,17 @@ class WaterTest {
         assertEquals(1.0F, ChurnParticle.pulse(1.0F, 1.0F), 1.0E-6F);
         assertEquals(1.0F, ChurnParticle.pulse(15.0F, 1.0F), 1.0E-6F);
     }
+
+    @Test
+    void hugeSubmergedBlastsStayFullyUnderwaterAndBounded() {
+        // Four blocks under in real water fully smothers even power-24 and power-48 blasts.
+        assertEquals(1.0F, Water.under(68.0, 64.0, 24.0F), 1.0E-6F);
+        assertEquals(1.0F, Water.under(68.0, 64.0, 48.0F), 1.0E-6F);
+        // Plume height and column fallback timing scale with size and stay capped at MAX_SIZE.
+        assertEquals(64.0, Surface.plumeHeight(48.0F, 24.0F, 1.0F), 1.0E-6);
+        assertTrue(Surface.landTicks(46.0) > Surface.landTicks(10.0));
+        assertTrue(Surface.landTicks(46.0) < Surface.flightTicks(46.0) * 0.65);
+        assertTrue(WaterColumn.fallTicks(24.0F) > WaterColumn.fallTicks(12.0F));
+        assertEquals(WaterColumn.fallTicks(48.0F), WaterColumn.fallTicks(96.0F));
+    }
 }

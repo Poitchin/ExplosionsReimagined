@@ -24,6 +24,8 @@ import org.jspecify.annotations.Nullable;
 public record Water(float under, double surface, float depth, float spread, boolean capped, int color) {
     /** Deeper than this the top isn't looked for: the blast is simply deep. */
     private static final int MAX_DEPTH = 48;
+    /** Cap on blast radius for submersion/puddle/spread checks so normal lakes and oceans properly smother huge blasts. */
+    private static final float MAX_WET_RADIUS = 8.0F;
 
     /** The water at a blast, or null if there is none to speak of. */
     static @Nullable Water at(ClientLevel level, Vec3 center, float radius) {
@@ -31,6 +33,7 @@ public record Water(float under, double surface, float depth, float spread, bool
         if (!level.hasChunkAt(start)) {
             return null;
         }
+        float wetRadius = Math.min(radius, MAX_WET_RADIUS);
         BlockPos.MutableBlockPos pos = start.mutable();
         double surface;
         if (isWater(level, pos)) {
@@ -46,7 +49,7 @@ public record Water(float under, double surface, float depth, float spread, bool
             }
         } else {
             // In the air: water only counts if it is reached on the way down before anything solid.
-            int down = (int) Math.ceil(radius * 0.5F) + 1;
+            int down = (int) Math.ceil(wetRadius * 0.5F) + 1;
             surface = Double.NaN;
             for (int i = 0; i <= down; i++) {
                 if (isWater(level, pos)) {
@@ -66,11 +69,11 @@ public record Water(float under, double surface, float depth, float spread, bool
         // A puddle can't swallow a blast: only as much of it is wet as there is water to be wet in.
         int column = 0;
         pos.set(start.getX(), Mth.floor(surface - 0.05), start.getZ());
-        while (column < radius * 2.0F && isWater(level, pos)) {
+        while (column < wetRadius * 2.0F && isWater(level, pos)) {
             column++;
             pos.move(0, -1, 0);
         }
-        float under = under(surface, center.y, radius) * Math.clamp(column / (radius * 0.75F), 0.0F, 1.0F);
+        float under = under(surface, center.y, radius) * Math.clamp(column / (wetRadius * 0.75F), 0.0F, 1.0F);
         if (under <= 0.02F) {
             return null;
         }
@@ -79,7 +82,7 @@ public record Water(float under, double surface, float depth, float spread, bool
         BlockState cap = level.getBlockState(above);
         boolean capped = !isWater(level, above) && cap.isCollisionShapeFullBlock(level, above);
         int open = 0;
-        int step = Math.max(1, Math.round(radius * 0.4F));
+        int step = Math.max(1, Math.round(wetRadius * 0.4F));
         for (int dx = -2; dx <= 2; dx++) {
             for (int dz = -2; dz <= 2; dz++) {
                 if (isWater(level, pos.set(start.getX() + dx * step, top, start.getZ() + dz * step))) {
@@ -93,7 +96,8 @@ public record Water(float under, double surface, float depth, float spread, bool
 
     /** Under water, at the surface or not: from where the top of the water is in the fireball. */
     public static float under(double surface, double y, float radius) {
-        return (float) Math.clamp((surface - (y - radius * 0.5)) / radius, 0.0, 1.0);
+        float r = Math.min(radius, MAX_WET_RADIUS);
+        return (float) Math.clamp((surface - (y - r * 0.5)) / r, 0.0, 1.0);
     }
 
     /** The top of the water at or just under a point, or NaN if there is none there. */

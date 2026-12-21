@@ -31,13 +31,13 @@ import net.minecraft.world.phys.Vec3;
  * The front of a blast: a shell of squeezed, misty air racing outward, seen mostly at its edge, where one looks along it.
  */
 public final class Shockwave {
-    private static final int TICKS = GroundDust.TICKS;
     /** More at once can't be told apart, and each is a lot to draw. */
-    private static final int MAX_SHELLS = 3;
+    private static final int MAX_SHELLS = 4;
     private static final int AROUND = 64;
-    /** Full sphere latitude steps; dry shells start just below level, wet shells use the whole sphere. */
+    /** Full sphere latitude steps; dry shells start just below level, condensation domes right on the water, wet shells full sphere. */
     private static final int UP = 40;
     private static final int DRY_START = 15;
+    private static final int DOME_START = UP / 2;
     private static final float[] UNIT_X = new float[(UP + 1) * AROUND];
     private static final float[] UNIT_Y = new float[(UP + 1) * AROUND];
     private static final float[] UNIT_Z = new float[(UP + 1) * AROUND];
@@ -75,27 +75,32 @@ public final class Shockwave {
     static final RenderType TYPE = RenderTypeAccessor.explosions_reimagined$create("explosions_reimagined_shockwave",
         RenderSetup.builder(PIPELINE).setOitPipelines(SORTED).createRenderSetup());
 
+    private enum Kind {
+        DRY, WET, DOME
+    }
+
     private static final class Shell {
+        final Kind kind;
         final Vec3 center;
         final float reach;
         final float strength;
         final int color;
-        /** Under water: the top of it, where it stops (the {@link Ripple} goes on along it); NaN in the air. */
+        /** Under water: the top of it, where it stops (the {@link Ripple} goes on along it); NaN otherwise. */
         final double ceiling;
         final int ticks;
+        int wait;
         int age;
 
-        Shell(Vec3 center, float reach, float strength, int color, double ceiling) {
+        Shell(Kind kind, Vec3 center, float reach, float strength, int color, double ceiling, int wait) {
+            this.kind = kind;
             this.center = center;
             this.reach = reach;
             this.strength = strength;
             this.color = color;
             this.ceiling = ceiling;
-            this.ticks = Double.isNaN(ceiling) ? TICKS : Math.max(TICKS / 2, 4);
-        }
-
-        boolean wet() {
-            return !Double.isNaN(this.ceiling);
+            this.wait = wait;
+            int dry = GroundDust.duration(reach);
+            this.ticks = kind == Kind.WET ? Math.max(dry / 2, 4) : dry;
         }
 
         /** Fast at first, then slowing; in water it runs faster and finishes sooner. */
@@ -123,9 +128,11 @@ public final class Shockwave {
             float reach = boom.radius() * 5.5F * look.reach();
             int color = look.color();
             Water water = boom.water();
+            Kind kind = Kind.DRY;
             double ceiling = Double.NaN;
             if (water != null && water.under() > 0.5F) {
                 // A shell of water squeezed, seen only from inside the water, stopping at the surface.
+                kind = Kind.WET;
                 ceiling = water.surface();
                 strength *= 0.85F;
                 reach *= 0.75F;
@@ -133,7 +140,7 @@ public final class Shockwave {
             } else if (water != null) {
                 strength *= 1.0F - water.under();
             }
-            SHELLS.add(new Shell(boom.center(), reach, strength, color, ceiling));
+            SHELLS.add(new Shell(kind, boom.center(), reach, strength, color, ceiling, 0));
         }
     }
 
@@ -142,13 +149,38 @@ public final class Shockwave {
         if (SHELLS.size() >= MAX_SHELLS) {
             SHELLS.removeFirst();
         }
-        add(level, boom, 1.3F);
+        add(level, boom, 1.55F);
+    }
+
+    /**
+     * An above-water condensation shockwave dome (Wilson-cloud style) bursting off the surface when a huge shallow
+     * underwater blast hits the air. Seen only from above the water, sitting cleanly on the surface.
+     */
+    static void condensation(ClientLevel level, Boom boom) {
+        Water water = boom.water();
+        if (water == null || water.capped()) {
+            return;
+        }
+        if (SHELLS.size() >= MAX_SHELLS) {
+            SHELLS.removeFirst();
+        }
+        Vec3 at = new Vec3(boom.center().x, water.surface() + 0.08, boom.center().z);
+        float light = level.getMaxLocalRawBrightness(BlockPos.containing(at.x, at.y + 0.5, at.z)) / 15.0F;
+        BlastProfile.Wave look = boom.profile().shockwave();
+        float shallow = Math.clamp(1.0F - water.depth() / (boom.radius() * 2.0F), 0.35F, 1.0F);
+        float strength = 1.4F * (0.35F + 0.65F * light) * look.strength() * shallow;
+        float reach = Math.min(boom.radius() * 4.5F * look.reach(), 96.0F);
+        int color = BlastEffects.mix(look.color(), 0xEEF8FF, 0.65F);
+        int wait = Math.round(water.depth() / 8.0F);
+        SHELLS.add(new Shell(Kind.DOME, at, reach, strength, color, Double.NaN, wait));
     }
 
     static void tick() {
         for (Iterator<Shell> it = SHELLS.iterator(); it.hasNext(); ) {
             Shell shell = it.next();
-            if (++shell.age >= shell.ticks) {
+            if (shell.wait > 0) {
+                shell.wait--;
+            } else if (++shell.age >= shell.ticks) {
                 it.remove();
             }
         }
@@ -156,7 +188,7 @@ public final class Shockwave {
 
     /** What to draw of one shell this frame, relative to the camera. */
     /** @param ceiling how far over its middle it stops, or NaN */
-    private record Drawn(Vec3 center, float size, float strength, int color, double ceiling) {
+    private record Drawn(Kind kind, Vec3 center, float size, float strength, int color, double ceiling) {
     }
 
     private record State(List<Drawn> shells) implements ParticleGroupRenderState {
@@ -177,25 +209,30 @@ public final class Shockwave {
             double cz = shell.center.z;
             float size = shell.size;
             float strength = shell.strength;
-            boolean wet = !Double.isNaN(shell.ceiling);
-            for (int up = wet ? 0 : DRY_START; up < UP; up++) {
-                if (wet && UNIT_Y[up * AROUND] * size > shell.ceiling) {
+            Kind kind = shell.kind;
+            int start = switch (kind) {
+                case WET -> 0;
+                case DOME -> DOME_START;
+                case DRY -> DRY_START;
+            };
+            for (int up = start; up < UP; up++) {
+                if (kind == Kind.WET && UNIT_Y[up * AROUND] * size > shell.ceiling) {
                     break;
                 }
                 int lowRow = up * AROUND;
                 int highRow = (up + 1) * AROUND;
                 for (int i = 0; i < AROUND; i++) {
                     int next = i + 1 == AROUND ? 0 : i + 1;
-                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, lowRow + i, wet);
-                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, highRow + i, wet);
-                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, highRow + next, wet);
-                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, lowRow + next, wet);
+                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, lowRow + i, kind);
+                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, highRow + i, kind);
+                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, highRow + next, kind);
+                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, lowRow + next, kind);
                 }
             }
         }
 
         private static void vertex(PoseStack.Pose pose, VertexConsumer buffer, double cx, double cy, double cz, float size, float strength,
-            float red, float green, float blue, int index, boolean wet) {
+            float red, float green, float blue, int index, Kind kind) {
             float ox = UNIT_X[index];
             float oy = UNIT_Y[index];
             float oz = UNIT_Z[index];
@@ -207,10 +244,15 @@ public final class Shockwave {
             double inv = 1.0 - facing;
             double inv2 = inv * inv;
             float edge = (float) (inv2 * inv2);
-            // In air: thickest along the ground, thinning overhead. Under water: even all round the sphere.
-            float low = wet ? 0.75F : 1.0F - 0.75F * Math.max(oy, 0.0F);
+            // In air: thickest along the ground, thinning overhead. Condensation dome: misty across the roof too. Under water: even all round.
+            float low = switch (kind) {
+                case WET -> 0.75F;
+                case DOME -> 1.0F - 0.35F * Math.max(oy, 0.0F);
+                case DRY -> 1.0F - 0.75F * Math.max(oy, 0.0F);
+            };
+            float base = kind == Kind.DOME ? 0.04F : 0.02F;
             buffer.addVertex(pose.pose(), (float) ax, (float) ay, (float) az)
-                .setColor(red, green, blue, Math.min((0.02F + 0.4F * edge) * low * strength, 1.0F));
+                .setColor(red, green, blue, Math.min((base + 0.42F * edge) * low * strength, 1.0F));
         }
     }
 
@@ -220,18 +262,17 @@ public final class Shockwave {
             return;
         }
         Vec3 eye = camera.position();
-        // One under water is seen only from in it: from above, through the surface, it would look like a dome over the
-        // water. There the ripple shows it.
+        // Underwater shells are seen only from in the water; condensation domes sit on top and are seen from above.
         boolean inWater = camera.getFluidInCamera() == FogType.WATER;
         List<Drawn> drawn = new ArrayList<>(SHELLS.size());
         for (Shell shell : SHELLS) {
-            if (shell.wet() && !inWater) {
+            if (shell.wait > 0 || (shell.kind == Kind.WET && !inWater) || (shell.kind == Kind.DOME && inWater)) {
                 continue;
             }
             float age = shell.age + partialTick;
             float left = Math.clamp(1.0F - age / shell.ticks, 0.0F, 1.0F);
-            drawn.add(new Drawn(shell.center.subtract(eye), shell.size(age), shell.strength * Mth.sqrt(left) * left, shell.color,
-                shell.wet() ? shell.ceiling - shell.center.y : Double.NaN));
+            drawn.add(new Drawn(shell.kind, shell.center.subtract(eye), shell.size(age), shell.strength * Mth.sqrt(left) * left, shell.color,
+                shell.kind == Kind.WET ? shell.ceiling - shell.center.y : Double.NaN));
         }
         if (!drawn.isEmpty()) {
             particles.add(new State(drawn));

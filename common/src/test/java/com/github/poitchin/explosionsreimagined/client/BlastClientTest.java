@@ -51,4 +51,139 @@ class BlastClientTest {
         assertEquals(3, Debris.piecesForBlock(random, 1.5F));
         assertEquals(4, Debris.piecesForBlock(random, 2.0F));
     }
+
+    @Test
+    void puffScaleMatchesVanillaUpToChargedCreeperAndCapsLargeBlasts() {
+        assertEquals(1.0F, BlastEffects.puffScale(1.0F), 1.0E-5F);
+        assertEquals(1.5F, BlastEffects.puffScale(1.5F), 1.0E-5F);
+        assertTrue(BlastEffects.puffScale(4.0F) > 1.5F);
+        assertTrue(BlastEffects.puffScale(4.0F) <= 2.65F);
+        assertEquals(2.65F, BlastEffects.puffScale(16.0F), 1.0E-5F);
+    }
+
+    @Test
+    void singleBigBlastFillsFullMushroomCapWithinFeedWindow() {
+        int feedTicks = MushroomCloud.CAP_FED - 1;
+        for (float size : new float[] {12.0F, 16.0F, 24.0F, 48.0F, 100.0F}) {
+            int target = MushroomCloud.capTarget(size, 1.0F);
+            int rate = MushroomCloud.capSpawnRate(target);
+            assertTrue(rate * feedTicks >= target, "size " + size + " reaches target " + target);
+        }
+        assertEquals(MushroomCloud.capTarget(48.0F, 1.0F), MushroomCloud.capTarget(100.0F, 1.0F));
+    }
+
+    @Test
+    void highPowerBlastsOnLaterTicksStartTheirOwnChain() {
+        // Regular TNT chains across ticks within reach.
+        assertTrue(Chain.joins(SPOT, 12.0F, 10, false, SPOT.add(30.0, 0.0, 0.0), 4.0F, false));
+        // Consecutive power-32 blasts on later ticks stay independent so each gets its own surge, cloud, and sound.
+        assertFalse(Chain.joins(SPOT, 32.0F, 1, false, SPOT, 32.0F, false));
+        assertFalse(Chain.joins(SPOT, 32.0F, 15, false, SPOT.add(20.0, 0.0, 0.0), 32.0F, false));
+        // Same-tick overlapping high-power blasts merge (matching Boom.merge), while separated ones stay independent.
+        assertTrue(Chain.joins(SPOT, 32.0F, 0, false, SPOT.add(10.0, 0.0, 0.0), 32.0F, false));
+        assertFalse(Chain.joins(SPOT, 32.0F, 0, false, SPOT.add(50.0, 0.0, 0.0), 32.0F, false));
+        // Dry and submerged blasts never share a chain.
+        assertFalse(Chain.joins(SPOT, 16.0F, 0, true, SPOT, 4.0F, false));
+        assertFalse(Chain.joins(SPOT, 16.0F, 0, false, SPOT, 4.0F, true));
+    }
+
+    @Test
+    void skyClearanceAndSubmersionScaleForHighPowerBlasts() {
+        assertEquals(9.0, Chain.skyClearance(12.0F), 1.0E-6);
+        assertEquals(24.0, Chain.skyClearance(32.0F), 1.0E-6);
+        assertEquals(24.0, Chain.skyClearance(64.0F), 1.0E-6);
+        assertFalse(Chain.isSubmerged(null));
+        assertFalse(Chain.isSubmerged(new Water(0.5F, 64.0, 0.0F, 1.0F, false, 0x3F76E4)));
+        assertTrue(Chain.isSubmerged(new Water(0.6F, 64.0, 1.0F, 1.0F, false, 0x3F76E4)));
+    }
+
+    @Test
+    void surgeRadiusIsMonotonicAcrossBigThresholdAndBillowSizeSoftens() {
+        // A single power-12 surge must not shrink below power-11's non-surge radius.
+        assertTrue(BlastEffects.surgeRadius(12.0F, true) >= 12.0F);
+        assertTrue(BlastEffects.surgeRadius(32.0F, true) > BlastEffects.surgeRadius(16.0F, true));
+        assertEquals(40.0F, BlastEffects.surgeRadius(48.0F, true), 1.0E-5F);
+        // Multi-blast chains still scale at 0.8x visual size.
+        assertEquals(12.0F * 0.8F, BlastEffects.surgeRadius(12.0F, false), 1.0E-5F);
+
+        // Mushroom cloud billow quad scale stays linear to 24, then softens gently while staying monotonic.
+        assertEquals(12.0F, MushroomCloud.billowScale(12.0F), 1.0E-5F);
+        assertEquals(24.0F, MushroomCloud.billowScale(24.0F), 1.0E-5F);
+        assertTrue(MushroomCloud.billowScale(32.0F) > 24.0F && MushroomCloud.billowScale(32.0F) < 32.0F);
+        assertTrue(MushroomCloud.billowScale(48.0F) > MushroomCloud.billowScale(32.0F) && MushroomCloud.billowScale(48.0F) < 48.0F);
+    }
+
+    @Test
+    void burstMushroomCloudExpandsFromFireballIntoCapAndScalesBurn() {
+        // Single high-power blasts and tight same-tick stacks launch as unified burst fireballs; scattered or multi-tick chains do not.
+        assertTrue(Chain.isBurst(0, 12.0F, 12.0F, 0.0));
+        assertTrue(Chain.isBurst(0, 32.0F, 32.0F, 30.0));
+        assertTrue(Chain.isBurst(0, 4.0F, 12.0F, 4.0));
+        assertFalse(Chain.isBurst(0, 4.0F, 12.0F, 20.0));
+        assertFalse(Chain.isBurst(3, 12.0F, 12.0F, 0.0));
+
+        // Burst cap starts low as a fast-expanding fireball sphere (ring << tube), then grows monotonically into the rising cap.
+        for (float size : new float[] {12.0F, 24.0F, 32.0F, 48.0F}) {
+            assertTrue(MushroomCloud.ringFor(size, 2.0F, true) < MushroomCloud.tubeFor(size, 2.0F, true) * 0.25F);
+            assertTrue(MushroomCloud.capReach(size, 5.0F, true) > MushroomCloud.capReach(size, 5.0F, false));
+            assertTrue(MushroomCloud.capReach(size, 15.0F, true) > MushroomCloud.capReach(size, 5.0F, true));
+            assertTrue(MushroomCloud.capReach(size, 60.0F, true) > MushroomCloud.capReach(size, 15.0F, true));
+            assertTrue(MushroomCloud.heightFor(size, 30.0F, true) > MushroomCloud.heightFor(size, 4.0F, true));
+        }
+
+        // Cap burn duration scales up with power from a brisker power-12 cool-down to full incandescent burn at power 32+.
+        assertEquals(0.65F, MushroomCloud.burnScale(12.0F), 1.0E-5F);
+        assertEquals(1.0F, MushroomCloud.burnScale(32.0F), 1.0E-5F);
+        assertTrue(MushroomCloud.burnScale(48.0F) > MushroomCloud.burnScale(32.0F));
+
+        // Stem fire cools to pure smoke once the blast has gone quiet.
+        RandomSource random = RandomSource.create(7L);
+        assertTrue(MushroomCloud.stemFireTicks(random, 0, BlastProfile.USUAL) > 0);
+        assertEquals(0, MushroomCloud.stemFireTicks(random, 20, BlastProfile.USUAL));
+    }
+
+    @Test
+    void buoyantFireballRisesIntoPlumeAndCraterSmoulderTrailsBehind() {
+        // Without buoyancy, vertical drag matches the existing yd * drag decay.
+        assertEquals(0.72, PuffParticle.nextVerticalSpeed(1.0, 0.72, 0.0, 5, 60), 1.0E-6);
+        // With buoyancy, strong initial burst still brakes via drag, then settles into a steady cooling rise.
+        double braked = PuffParticle.nextVerticalSpeed(1.0, 0.72, 0.14, 1, 60);
+        assertTrue(braked > 0.72 && braked < 0.85);
+        double hotRise = PuffParticle.nextVerticalSpeed(0.0, 0.72, 0.14, 5, 60);
+        double coolRise = PuffParticle.nextVerticalSpeed(0.0, 0.72, 0.14, 55, 60);
+        assertTrue(hotRise > coolRise && coolRise > 0.0);
+
+        // Hotter fireball core rises faster than its outer rim, larger blasts rise faster, and tunnel jets stay lower.
+        double coreTnt = BlastEffects.fireballRise(1.0F, 0.0, RandomSource.create(1L), false);
+        double rimTnt = BlastEffects.fireballRise(1.0F, 1.0, RandomSource.create(1L), false);
+        double coreCharged = BlastEffects.fireballRise(1.5F, 0.0, RandomSource.create(1L), false);
+        double tunnelTnt = BlastEffects.fireballRise(1.0F, 0.0, RandomSource.create(1L), true);
+        assertTrue(coreTnt > rimTnt);
+        assertTrue(coreCharged > coreTnt);
+        assertTrue(tunnelTnt < coreTnt);
+
+        // Crater smoulder holds back during the initial fireball burst, ramps in smoothly, and fades to zero.
+        assertEquals(0.0F, BlastEffects.smoulderRate(0, 58), 1.0E-6F);
+        assertEquals(0.0F, BlastEffects.smoulderRate(7, 58), 1.0E-6F);
+        assertTrue(BlastEffects.smoulderRate(15, 58) > BlastEffects.smoulderRate(8, 58));
+        assertTrue(BlastEffects.smoulderRate(45, 58) < BlastEffects.smoulderRate(15, 58));
+        assertEquals(0.0F, BlastEffects.smoulderRate(58, 58), 1.0E-6F);
+    }
+
+    @Test
+    void visualSizeIsMonotonicAcrossPower11ToPower12Threshold() {
+        // Vanilla blasts up to charged creeper keep their exact fireball radius; power 7..11 softens smoothly.
+        assertEquals(4.0F, BlastEffects.fireballRadius(4.0F), 1.0E-5F);
+        assertEquals(6.0F, BlastEffects.fireballRadius(6.0F), 1.0E-5F);
+        assertTrue(BlastEffects.fireballRadius(11.0F) > 6.0F && BlastEffects.fireballRadius(11.0F) < 8.5F);
+
+        // Power-12 mushroom cloud scale lifts above power-11's softened fireball while staying 1:1 at power 32 and growing to 48.
+        assertEquals(20.0F, MushroomCloud.cloudScale(12.0F), 1.0E-5F);
+        assertEquals(32.0F, MushroomCloud.cloudScale(32.0F), 1.0E-5F);
+        assertTrue(MushroomCloud.cloudScale(48.0F) > MushroomCloud.cloudScale(32.0F));
+        // Mature power-12 mushroom cap clearly exceeds power-11's non-cloud fireball travel.
+        float power11Reach = BlastEffects.fireballRadius(11.0F) * (0.30F / (1.0F - 0.72F));
+        assertTrue(MushroomCloud.capReach(12.0F, 12.0F, true) > power11Reach);
+        assertTrue(MushroomCloud.capReach(12.0F, 40.0F, true) > power11Reach * 1.4F);
+    }
 }

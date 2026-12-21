@@ -20,6 +20,7 @@ import net.minecraft.world.phys.Vec3;
 final class Surface {
     /** The water's pull on spray, per tick: close to debris gravity so water feels heavy rather than floaty. */
     static final double GRAVITY = 0.065;
+    private static final double PLUME_DRAG = 0.985;
     private static final int MAX_DUE = 24;
 
     private enum Part {
@@ -83,7 +84,7 @@ final class Surface {
     static double plumeHeight(float radius, float depth, float power) {
         float down = depth / Math.max(radius, 0.1F);
         float best = Math.clamp(1.0F - Math.abs(down - 0.6F) / 0.6F, 0.0F, 1.0F);
-        return radius * (1.1 + 1.5 * best) * power;
+        return Math.min(radius * (1.1 + 1.5 * best) * power, 64.0);
     }
 
     /** Approximate ticks for spray to rise to {@code height} and fall back into the water. */
@@ -91,11 +92,39 @@ final class Surface {
         return Math.max((int) Math.round(2.15 * Math.sqrt(2.0 * Math.max(height, 0.5) / GRAVITY)), 8);
     }
 
+    /**
+     * Ticks after {@link #plume} starts until the main body of spray hits the water again, accounting for air drag so the
+     * fallback surge and ripple emerge from the crashing spray rather than after it has cleared.
+     */
+    static int landTicks(double height) {
+        double vy = Math.sqrt(2.0 * GRAVITY * Math.max(height, 0.5)) * 1.12 * 0.55;
+        double y = 0.2;
+        int ticks = 0;
+        while (ticks < 160) {
+            vy -= GRAVITY;
+            y += vy;
+            vy *= PLUME_DRAG;
+            ticks++;
+            if (vy < 0.0 && y <= 0.3) {
+                break;
+            }
+        }
+        return Math.max(ticks, 6);
+    }
+
     /** Below this the blast doesn't lift the water into a mound and a plume, only foam and drops. */
     static final float MOUND = 0.25F;
 
     /** @param amount the share of particles, as for its smoke */
     static void schedule(Minecraft minecraft, Boom boom, float amount) {
+        schedule(minecraft, boom, amount, false);
+    }
+
+    /**
+     * @param amount    the share of particles, as for its smoke
+     * @param hasColumn whether a {@link WaterColumn} is taking over the main plume and fallback surge
+     */
+    static void schedule(Minecraft minecraft, Boom boom, float amount, boolean hasColumn) {
         Water water = boom.water();
         if (water == null || water.capped() || minecraft.level == null) {
             return;
@@ -110,34 +139,43 @@ final class Surface {
         float power = Math.min(power(water.under(), water.spread(), depth, radius) * look.plume(), 1.5F);
         boolean mound = power >= MOUND;
         int plume = plumeDelay(depth);
-        int flight = mound ? flightTicks(plumeHeight(radius, depth, power)) : 0;
+        int land = !hasColumn && mound ? landTicks(plumeHeight(radius, depth, power)) : 0;
         boolean hot = look.steam() > 0.0F && reach > 0.2F && depth < radius * 2.0F;
         float boil = reach * Math.clamp(1.0F - depth / 40.0F, 0.0F, 1.0F);
         // Only a real plume rains back down; a deep boil just splashes softly where the foam surfaces.
+        // When a WaterColumn is active it plays its own rain-down spray sound when it actually collapses.
         if (!boom.silent()) {
-            BoomAudio.splash(minecraft, at, radius, Math.min(mound ? power : boil * 0.35F, 1.0F), mound ? plume : boilDelay(depth),
-                mound ? Math.round(flight * 0.65F) : 0, hot ? Math.min(look.steam(), 1.0F) : 0.0F);
+            float splashPower = hasColumn ? Math.max(power, 0.85F) : (mound ? power : boil * 0.35F);
+            BoomAudio.splash(minecraft, at, radius, Math.min(splashPower, 1.0F), mound || hasColumn ? plume : boilDelay(depth),
+                land, hot ? Math.min(look.steam(), 1.0F) : 0.0F);
         }
-        // The front of the blast showing on the water (subtle slick), then the swell of the plume falling back.
+        // The front of the blast showing on the water (slick), then the swell of the plume falling back.
         int foam = BlastEffects.mix(water.color(), look.foam(), 0.88F);
-        Ripple.add(minecraft.level, at, radius * 4.2F, Math.max(power * 0.65F, boil * 0.45F) * boom.profile().shockwave().strength(), 10 + Math.round(radius),
+        float slickStrength = Math.max(power * (radius > 8.0F ? 0.85F : 0.65F), boil * 0.45F) * boom.profile().shockwave().strength();
+        Ripple.add(minecraft.level, at, radius * 4.2F, slickStrength, 10 + Math.round(Math.min(radius, 32.0F)),
             foam, Math.round(depth / 8.0F));
-        if (mound) {
-            Ripple.add(minecraft.level, at, radius * 3.2F, power * 0.65F, 40, foam, plume + Math.round(flight * 0.72F));
+        if (mound && !hasColumn) {
+            int surgeTicks = radius > 8.0F ? 45 + Math.round(Math.min(radius, 32.0F)) : 40;
+            Ripple.add(minecraft.level, at, radius * 3.2F, power * (radius > 8.0F ? 0.72F : 0.65F), surgeTicks, foam,
+                plume + land + 1);
         }
         if (amount <= 0.0F || DUE.size() >= MAX_DUE) {
             return;
         }
         if (power > 0.05F) {
             DUE.add(new Due(Part.DOME, at, radius, power, depth, number, foam, Math.round(depth / 6.0F), 1));
-            if (mound) {
-                DUE.add(new Due(Part.PLUME, at, radius, power, depth, number, foam, plume, 6));
-                DUE.add(new Due(Part.SURGE, at, radius, power, depth, number, foam, plume + Math.round(flight * 0.70F), 1));
-            } else {
-                DUE.add(new Due(Part.SURGE, at, radius, power, depth, number, foam, plume + 6, 1));
+            if (!hasColumn) {
+                if (mound) {
+                    int plumeTicks = radius > 8.0F ? 6 + Math.min((int) ((radius - 8.0F) * 0.2F), 4) : 6;
+                    int mistTicks = radius > 8.0F ? 3 : 1;
+                    DUE.add(new Due(Part.PLUME, at, radius, power, depth, number, foam, plume, plumeTicks));
+                    DUE.add(new Due(Part.SURGE, at, radius, power, depth, number, foam, plume + land, mistTicks));
+                } else {
+                    DUE.add(new Due(Part.SURGE, at, radius, power, depth, number, foam, plume + 6, 1));
+                }
             }
         }
-        if (power < 0.35F && boil > 0.05F) {
+        if (!hasColumn && power < 0.35F && boil > 0.05F) {
             DUE.add(new Due(Part.BOIL, at, radius, boil, depth, number, foam, boilDelay(depth), 12));
         }
         if (hot) {
@@ -170,11 +208,13 @@ final class Surface {
     /** White water swelling up over the blast, the first thing seen of it. */
     private static void dome(ParticleEngine engine, ClientLevel level, RandomSource random, Due due) {
         float scale = due.radius / 4.0F;
+        float puff = BlastEffects.puffScale(scale);
+        float domeRadius = Math.min(due.radius, 22.0F);
         if (due.power < MOUND) {
             // Too little to lift the water into a mound: it only jumps up in drops where it breaks.
             for (int i = BlastEffects.count(random, 40.0F * due.number * Mth.sqrt(due.power / MOUND)); i > 0; i--) {
                 double angle = random.nextDouble() * Math.PI * 2.0;
-                double out = Math.sqrt(random.nextDouble()) * due.radius * 0.35;
+                double out = Math.sqrt(random.nextDouble()) * domeRadius * 0.35;
                 double x = due.at.x + Math.cos(angle) * out;
                 double z = due.at.z + Math.sin(angle) * out;
                 if (Solids.blocks(level, x, due.at.y - 0.1, z, Solids.Medium.WATER)) {
@@ -189,14 +229,14 @@ final class Surface {
         float weak = 0.5F + 0.5F * due.power;
         for (int i = BlastEffects.count(random, 32.0F * due.number * Mth.sqrt(due.power)); i > 0; i--) {
             Vec3 way = BlastEffects.direction(random, 0.28);
-            double out = due.radius * (0.15 + random.nextDouble() * 0.28);
+            double out = domeRadius * (0.15 + random.nextDouble() * 0.28);
             double x = due.at.x + way.x * out;
             double z = due.at.z + way.z * out;
             if (Solids.blocks(level, x, due.at.y - 0.1, z, Solids.Medium.WATER)) {
                 continue;
             }
-            double speed = due.radius * 0.085 * (0.75 + random.nextDouble() * 0.4) * (0.55 + due.power);
-            float size = scale * (0.52F + random.nextFloat() * 0.32F) * weak;
+            double speed = domeRadius * 0.085 * (0.75 + random.nextDouble() * 0.4) * (0.55 + due.power);
+            float size = puff * (0.52F + random.nextFloat() * 0.32F) * weak;
             engine.add(new SprayParticle(level, x, due.at.y + 0.15, z, way.x * speed, way.y * speed * 1.1, way.z * speed, 16 + random.nextInt(10),
                 size * 0.65F, size * 1.15F, 0.32F, 0.92, 0.045, due.foam, 0.12F));
         }
@@ -208,6 +248,10 @@ final class Surface {
             return;
         }
         float scale = due.radius / 4.0F;
+        float puff = BlastEffects.puffScale(scale);
+        // Compensate gently for puffScale capping sprite size on huge blasts so big plumes stay as lush as small ones.
+        float fill = scale > puff ? Mth.sqrt(scale / puff) : 1.0F;
+        float plumeRadius = Math.min(due.radius, 24.0F);
         float down = due.depth / Math.max(due.radius, 0.1F);
         double height = plumeHeight(due.radius, due.depth, due.power);
         double wide = 0.48 - 0.33 * Math.clamp(down / 0.6F, 0.0F, 1.0F);
@@ -217,11 +261,12 @@ final class Surface {
         double fastest = Math.sqrt(2.0 * GRAVITY * height) * 1.12;
         double tail = 1.0 - 0.36 * due.age / due.ticks;
         int flight = flightTicks(height);
+        int dropLife = Math.max(40, flight);
         float weak = 0.48F + 0.52F * due.power;
-        for (int i = BlastEffects.count(random, 14.0F * due.number * Mth.sqrt(due.power)); i > 0; i--) {
+        for (int i = BlastEffects.count(random, 14.0F * due.number * fill * Mth.sqrt(due.power)); i > 0; i--) {
             double angle = random.nextDouble() * Math.PI * 2.0;
             double r = random.nextDouble();
-            double out = due.radius * (collar * (0.38 + 0.42 * Math.sqrt(r)) + (1.0 - collar) * Math.sqrt(r) * 0.28 * (1.0 + wide));
+            double out = plumeRadius * (collar * (0.38 + 0.42 * Math.sqrt(r)) + (1.0 - collar) * Math.sqrt(r) * 0.28 * (1.0 + wide));
             double x = due.at.x + Math.cos(angle) * out;
             double z = due.at.z + Math.sin(angle) * out;
             if (Solids.blocks(level, x, due.at.y - 0.1, z, Solids.Medium.WATER)) {
@@ -232,15 +277,15 @@ final class Surface {
             // Center shoots highest; outer rim forms the shorter, wider skirt.
             double taper = 1.0 - 0.42 * r;
             double speed = fastest * tail * taper * (0.82 + random.nextDouble() * 0.22) / length;
-            float size = scale * (0.42F + random.nextFloat() * 0.28F) * weak;
+            float size = puff * (0.42F + random.nextFloat() * 0.28F) * weak;
             int life = Math.max((int) Math.round(flight * taper * tail) + 8 + random.nextInt(10), 16);
             engine.add(new SprayParticle(level, x, due.at.y + 0.2, z, Math.cos(angle) * lean * speed, speed, Math.sin(angle) * lean * speed, life,
-                size * 0.65F, size * 1.15F, 0.26F, 0.985, GRAVITY, due.foam, 0.28F));
+                size * 0.65F, size * 1.15F, 0.26F, PLUME_DRAG, GRAVITY, due.foam, 0.28F));
         }
-        for (int i = BlastEffects.count(random, 24.0F * due.number * due.power); i > 0; i--) {
+        for (int i = BlastEffects.count(random, 24.0F * due.number * fill * due.power); i > 0; i--) {
             double angle = random.nextDouble() * Math.PI * 2.0;
             double r = random.nextDouble();
-            double out = due.radius * (collar * (0.4 + 0.4 * Math.sqrt(r)) + (1.0 - collar) * Math.sqrt(r) * 0.35);
+            double out = plumeRadius * (collar * (0.4 + 0.4 * Math.sqrt(r)) + (1.0 - collar) * Math.sqrt(r) * 0.35);
             double x = due.at.x + Math.cos(angle) * out;
             double z = due.at.z + Math.sin(angle) * out;
             if (Solids.blocks(level, x, due.at.y - 0.1, z, Solids.Medium.WATER)) {
@@ -248,42 +293,47 @@ final class Surface {
             }
             double lean = (wide + collar * 0.45 + 0.12) * (0.25 + 0.85 * r);
             double speed = fastest * tail * (0.45 + random.nextDouble() * 0.6);
-            drop(engine, random, x, due.at.y + 0.2, z, Math.cos(angle) * lean * speed, speed, Math.sin(angle) * lean * speed);
+            drop(engine, random, x, due.at.y + 0.2, z, Math.cos(angle) * lean * speed, speed, Math.sin(angle) * lean * speed, dropLife);
         }
     }
 
-    /** The plume falling back pushes a frothy patch and ring of foam out over the water, with a thin mist lifting off it. */
+    /** The plume falling back pushes a frothy patch and ring of foam out over the water, with a rolling mist lifting off it. */
     private static void surge(ParticleEngine engine, ClientLevel level, RandomSource random, Due due) {
-        float scale = due.radius / 4.0F;
+        float puff = BlastEffects.puffScale(due.radius / 4.0F);
+        float surgeRadius = due.radius <= 8.0F ? due.radius : Math.min(8.0F + (due.radius - 8.0F) * 0.45F, 22.0F);
         float weak = 0.48F + 0.52F * due.power;
-        int ring = BlastEffects.count(random, 38.0F * due.number * Mth.sqrt(due.power));
+        float share = 1.0F / due.ticks;
+        boolean big = due.radius > 8.0F;
+        int ring = BlastEffects.count(random, 38.0F * due.number * share * Mth.sqrt(due.power));
         for (int i = 0; i < ring; i++) {
             double angle = random.nextDouble() * Math.PI * 2.0;
             double band = Math.sqrt(random.nextDouble());
-            double speed = due.radius * (0.045 + band * 0.055) * weak;
-            double out = due.radius * (0.1 + band * 0.55);
+            double speed = surgeRadius * (0.015 + band * 0.085) * weak;
+            double out = surgeRadius * (0.05 + band * 0.55);
             double x = due.at.x + Math.cos(angle) * out;
             double z = due.at.z + Math.sin(angle) * out;
             if (Solids.blocks(level, x, due.at.y - 0.1, z, Solids.Medium.WATER)) {
                 continue;
             }
-            float size = scale * (0.38F + random.nextFloat() * 0.28F) * weak;
-            engine.add(new FoamParticle(level, x, due.at.y, z, Math.cos(angle) * speed, Math.sin(angle) * speed, 55 + random.nextInt(45), size * 0.65F,
-                size * 1.15F, due.foam));
+            float size = Math.min(puff * (0.38F + random.nextFloat() * 0.28F) * weak, 1.6F);
+            engine.add(new FoamParticle(level, x, due.at.y, z, Math.cos(angle) * speed, Math.sin(angle) * speed,
+                (big ? 70 : 55) + random.nextInt(45), size * 0.65F, size * 1.15F, due.foam));
         }
-        int mist = due.power < MOUND ? 0 : BlastEffects.count(random, 14.0F * due.number * Mth.sqrt(due.power));
+        int mist = due.power < MOUND ? 0 : BlastEffects.count(random, 14.0F * due.number * share * Mth.sqrt(due.power));
         for (int i = 0; i < mist; i++) {
             double angle = Math.PI * 2.0 * (i + random.nextDouble()) / mist;
-            double out = due.radius * (0.3 + random.nextDouble() * 0.25);
+            double out = surgeRadius * (0.18 + random.nextDouble() * 0.30);
             double x = due.at.x + Math.cos(angle) * out;
             double z = due.at.z + Math.sin(angle) * out;
-            if (Solids.blocks(level, x, due.at.y - 0.1, z, Solids.Medium.WATER)) {
+            if (Solids.blocks(level, x, due.at.y - 0.1, z, Solids.Medium.WATER) || (big && Solids.at(level, x, due.at.y + 0.5, z))) {
                 continue;
             }
-            double speed = due.radius * (0.055 + random.nextDouble() * 0.035) * weak;
-            float size = scale * (0.36F + random.nextFloat() * 0.24F) * weak;
-            engine.add(new SprayParticle(level, x, due.at.y + 0.3, z, Math.cos(angle) * speed, 0.04 + random.nextDouble() * 0.03, Math.sin(angle) * speed,
-                22 + random.nextInt(16), size * 0.55F, size * 1.3F, 0.14F, 0.9, 0.008, due.foam, 0.0F));
+            double speed = surgeRadius * (0.055 + random.nextDouble() * 0.035) * weak;
+            float size = puff * (0.36F + random.nextFloat() * 0.24F) * weak;
+            engine.add(new SprayParticle(level, x, due.at.y + 0.3, z,
+                Math.cos(angle) * speed, 0.04 + random.nextDouble() * 0.03, Math.sin(angle) * speed,
+                (big ? 28 : 22) + random.nextInt(big ? 20 : 16), size * 0.55F, size * 1.3F, 0.14F,
+                0.9, 0.008, due.foam, 0.0F));
         }
     }
 
@@ -292,7 +342,7 @@ final class Surface {
      * a little spray kicked up where it breaks.
      */
     private static void boil(ParticleEngine engine, ClientLevel level, RandomSource random, Due due) {
-        float scale = due.radius / 4.0F;
+        float puff = BlastEffects.puffScale(due.radius / 4.0F);
         float left = 1.0F - (float) due.age / due.ticks;
         double wide = due.radius * 0.3 + due.depth * 0.1;
         for (int i = BlastEffects.count(random, 3.5F * due.number * Mth.sqrt(due.power) * (0.4F + 0.6F * left)); i > 0; i--) {
@@ -304,7 +354,7 @@ final class Surface {
                 continue;
             }
             double speed = 0.035 + random.nextDouble() * 0.06;
-            float size = scale * (0.36F + random.nextFloat() * 0.26F);
+            float size = Math.min(puff * (0.36F + random.nextFloat() * 0.26F), 1.6F);
             engine.add(new FoamParticle(level, x, due.at.y, z, Math.cos(angle) * speed, Math.sin(angle) * speed, 55 + random.nextInt(45), size * 0.6F,
                 size * 1.25F, due.foam));
         }
@@ -323,22 +373,26 @@ final class Surface {
 
     /** A drop of water jumping out of the surface. */
     private static void drop(ParticleEngine engine, RandomSource random, double x, double y, double z, double xd, double yd, double zd) {
+        drop(engine, random, x, y, z, xd, yd, zd, 40);
+    }
+
+    private static void drop(ParticleEngine engine, RandomSource random, double x, double y, double z, double xd, double yd, double zd, int lifetime) {
         Particle drop = engine.createParticle(ParticleTypes.SPLASH, x, y, z, 0.0, 0.0, 0.0);
         if (drop != null) {
             drop.setParticleSpeed(xd, yd, zd);
-            drop.setLifetime(40);
+            drop.setLifetime(lifetime);
             drop.scale(1.4F + random.nextFloat() * 0.8F);
         }
     }
 
     /** A hot blast's fire meeting the water. */
     private static void steam(ParticleEngine engine, ClientLevel level, RandomSource random, Due due) {
-        float scale = due.radius / 4.0F;
+        float puff = BlastEffects.puffScale(due.radius / 4.0F);
         float left = 1.0F - (float) due.age / due.ticks;
         for (int i = BlastEffects.count(random, 1.4F * due.number * due.power * left); i > 0; i--) {
             double angle = random.nextDouble() * Math.PI * 2.0;
             double out = Math.sqrt(random.nextDouble()) * due.radius * 0.6;
-            float size = scale * (0.5F + random.nextFloat() * 0.4F);
+            float size = puff * (0.5F + random.nextFloat() * 0.4F);
             engine.add(new PuffParticle(level, due.at.x + Math.cos(angle) * out, due.at.y + 0.3, due.at.z + Math.sin(angle) * out,
                 0.0, 0.05, 0.0, 40 + random.nextInt(30), size * 0.5F, size * 2.0F, 0.08F, 0.9, 0.012, due.foam));
         }

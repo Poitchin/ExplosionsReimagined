@@ -37,7 +37,7 @@
   "options.explosions_reimagined.shockwave": "Shockwave",
   "options.explosions_reimagined.shockwave.tooltip": "The shell of misty air racing outward.",
   "options.explosions_reimagined.mushroom_clouds": "Mushroom Clouds",
-  "options.explosions_reimagined.mushroom_clouds.tooltip": "The cloud that rises from dozens of TNT going off together.",
+  "options.explosions_reimagined.mushroom_clouds.tooltip": "The cloud that rises from huge explosions or dozens of TNT going off together.",
   "options.explosions_reimagined.camera_shake": "Camera Shake",
   "options.explosions_reimagined.camera_shake.tooltip": "Also follows the game's Damage Tilt setting.",
   "options.explosions_reimagined.delayed_sound": "Delayed Sound",

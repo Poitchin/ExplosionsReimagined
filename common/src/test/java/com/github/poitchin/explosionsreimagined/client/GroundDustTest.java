@@ -29,7 +29,15 @@ class GroundDustTest {
         }
         assertEquals(reach, last, 1.0E-5F);
         // Huge chain surges cap their scan reach so they stay bounded.
-        assertTrue(GroundDust.reach(50.0F, 1.5F) < 100.0F);
+        assertEquals(120.0F, GroundDust.reach(50.0F, 1.5F), 1.0E-5F);
+    }
+
+    @Test
+    void largerBlastWavesRollOutLonger() {
+        assertEquals(GroundDust.TICKS, GroundDust.duration(22.0F));
+        assertTrue(GroundDust.duration(70.0F) > GroundDust.TICKS);
+        assertTrue(GroundDust.duration(105.0F) > GroundDust.duration(70.0F));
+        assertEquals(36, GroundDust.duration(400.0F));
     }
 
     @Test

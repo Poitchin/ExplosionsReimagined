@@ -46,7 +46,7 @@ public final class BlastShape {
     }
 
     private static final float SMALLEST = 1.5F;
-    private static final float LARGEST = 16.0F;
+    private static final float LARGEST = 48.0F;
     /** Blasts shaped per tick; in a field of TNT going off, nobody can tell one crater from the next. */
     private static final int SHAPED_PER_TICK = 8;
     private static final int STRIPPED_PER_TICK = 8;
@@ -54,7 +54,7 @@ public final class BlastShape {
     private static final float MAX_FRAGILE_RESISTANCE = 1.0F;
     private static final int GLASS_SOUNDS = 4;
     private static final int RUBBLE_PER_BLAST = 24;
-    private static final int RUBBLE_PER_TICK = 60;
+    private static final int RUBBLE_PER_TICK = 96;
     private static final float RUBBLE_SHARE = 0.35F;
 
     private static final TagKey<Block> GLASS_BLOCKS = common("glass_blocks");
@@ -170,8 +170,9 @@ public final class BlastShape {
         List<BlockPos> chosen = new ArrayList<>(blocks);
         LongSet fragile = new LongOpenHashSet();
         RandomSource random = level.getRandom();
-        double glassReach = explosion.radius() * 4.0;
-        double leafReach = explosion.radius() * 2.5;
+        float reachRadius = Math.min(explosion.radius(), 24.0F);
+        double glassReach = reachRadius * 4.0;
+        double leafReach = reachRadius * 2.5;
         double reach = glass ? glassReach : leafReach;
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         for (Vec3 ray : Rays.ALL) {
@@ -241,13 +242,23 @@ public final class BlastShape {
         }
     }
 
+    /** Max falling-block rubble thrown by one blast: 24 for TNT, scaling smoothly up to 64 for huge craters. */
+    static int rubbleLimit(float radius) {
+        return radius <= 4.0F ? RUBBLE_PER_BLAST : Math.min(RUBBLE_PER_BLAST + Math.round((radius - 4.0F) * 1.5F), 64);
+    }
+
+    /** Throw speed multiplier for falling-block rubble so huge blasts arc debris past their wider crater rims. */
+    static double rubblePower(float radius) {
+        return Math.min(Math.sqrt(Math.max(radius, 0.25F) / 4.0), 2.2);
+    }
+
     /** Throws out some of the blocks about to break as falling blocks. Those are gone by the time vanilla gets to them, so they drop nothing. */
     public static void throwRubble(ServerLevel level, ServerExplosion explosion, List<BlockPos> blocks) {
         newTick(level);
         if (!level.getGameRules().get(BlastRules.RUBBLE) || explosion.getBlockInteraction() == Explosion.BlockInteraction.TRIGGER_BLOCK) {
             return;
         }
-        int budget = Math.min(RUBBLE_PER_BLAST, RUBBLE_PER_TICK - rubble);
+        int budget = Math.min(rubbleLimit(explosion.radius()), RUBBLE_PER_TICK - rubble);
         if (budget <= 0) {
             return;
         }
@@ -264,7 +275,7 @@ public final class BlastShape {
         float expected = eligible.size() * RUBBLE_SHARE;
         int wanted = Math.min((int) expected + (random.nextFloat() < expected - (int) expected ? 1 : 0), budget);
         Vec3 center = explosion.center();
-        double power = Math.min(Math.sqrt(explosion.radius() / 4.0), 1.6);
+        double power = rubblePower(explosion.radius());
         // Partial Fisher-Yates so rubble is drawn evenly across the crater, not just from the innermost blocks.
         for (int i = 0; i < wanted; i++) {
             int pick = i + random.nextInt(eligible.size() - i);
