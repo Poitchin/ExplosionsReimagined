@@ -6,7 +6,7 @@ import org.slf4j.LoggerFactory;
 
 public final class ExplosionsReimagined {
     public static final String MOD_ID = "explosions_reimagined";
-    /** The client command that opens the settings. */
+    /** The client command for settings. */
     public static final String COMMAND = "explosions";
     public static final Logger LOG = LoggerFactory.getLogger("Explosions Reimagined");
 

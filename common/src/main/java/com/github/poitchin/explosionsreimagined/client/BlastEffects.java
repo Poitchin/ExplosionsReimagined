@@ -83,6 +83,7 @@ final class BlastEffects {
         Ripple.clear();
         Flash.clear();
         Shockwave.clear();
+        GroundDust.clear();
         lastSkyFlash = clock - SKY_FLASH_GAP;
     }
 
@@ -112,7 +113,10 @@ final class BlastEffects {
         int dust = ground == null ? 0x9A9A9A : ground.color();
         int smoke = mix(profile.smoke().color(), dust, profile.smoke().ground());
         if (BoomConfig.get().shockwave && profile.shockwave().strength() > 0.0F && shareOfCrowd > 0.4F && distance < radius * 30.0F) {
-            Shockwave.add(level, boom, 1.0F - 0.6F * confined, Math.min(amount, 1.0F));
+            Shockwave.add(level, boom, 1.0F - 0.6F * confined);
+        }
+        if (amount > 0.0F && profile.dust() > 0.0F && shareOfCrowd > 0.4F && distance < radius * 30.0F) {
+            GroundDust.add(boom, amount * profile.dust() * dry);
         }
         // Always record in SMOULDERING so shareOfCrowd() throttles crowded underwater chains too,
         // but don't emit a lingering crater smoke column from open water or from under ice.
@@ -276,12 +280,15 @@ final class BlastEffects {
         float amount = Math.min(BoomConfig.get().smoke * BoomConfig.particleShare(minecraft), 1.5F);
         Boom whole = new Boom(center, size * 0.8F, silent, profile, ground, null, water);
         if (BoomConfig.get().shockwave && profile.shockwave().strength() > 0.0F && distance < size * 30.0F) {
-            Shockwave.surge(level, whole, Math.min(amount, 1.0F));
+            Shockwave.surge(level, whole);
         }
         if (water != null) {
             // A dome and plume of its own size break the surface.
             Surface.schedule(minecraft, whole, amount);
             return;
+        }
+        if (amount > 0.0F && profile.dust() > 0.0F && distance < size * 30.0F) {
+            GroundDust.surge(whole, amount * profile.dust());
         }
         if (ground == null || !open) {
             return;
@@ -332,7 +339,8 @@ final class BlastEffects {
     static void tick(Minecraft minecraft, ClientLevel level) {
         clock++;
         Flash.tick();
-        Shockwave.tick(minecraft, level);
+        Shockwave.tick();
+        GroundDust.tick(minecraft, level);
         Ripple.tick();
         RandomSource random = level.getRandom();
         fizz(minecraft, level, random);

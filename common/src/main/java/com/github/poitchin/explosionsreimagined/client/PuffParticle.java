@@ -21,7 +21,7 @@ class PuffParticle extends SingleQuadParticle {
     /** The share of its smoke life a puff stays whole before it starts to fray. */
     private static final float WHOLE = 0.3F;
 
-    private final int variant;
+    final int variant;
     private final int fireTicks;
     private final Sprites.Flames flames;
     private final float startSize;

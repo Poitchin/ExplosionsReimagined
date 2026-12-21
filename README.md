@@ -56,7 +56,7 @@ Download the jar for your loader from [Releases](https://github.com/Poitchin/Exp
 
 ## Settings
 
-Open via NeoForge's Config button, Mod Menu on Fabric, or `/explosions` (saved to `config/explosions_reimagined.json`).
+Open via NeoForge's Config button, Mod Menu on Fabric, or `/explosions` (or change settings directly with `/explosions <setting> [value]`, saved to `config/explosions_reimagined.json`).
 
 Tune or toggle smoke, debris, camera shake, flashes, shockwaves, mushroom clouds, and delayed sound—or switch back to vanilla effects. Respects vanilla's **Particles**, **Damage Tilt**, and **Hide Lightning Flashes** options.
 
@@ -73,7 +73,14 @@ Set per world in the settings screen, game rules screen, or with `/gamerule`:
 
 ## Compatibility
 
-Works with **Sodium & Iris** and on **dedicated servers** (including cross-loader and unmodded clients). Found a bug? [Open an issue](https://github.com/Poitchin/ExplosionsReimagined/issues).
+- **Works with:** **Sodium & Iris**, **dedicated servers** (including cross-loader and unmodded clients), **land-claim mods** (craters are calculated before protection runs; rubble and debris only use blocks that aren't protected), and **modded explosions** (ordinary blasts get the effects and can be styled with blast profiles; blasts with custom sounds keep their own).
+- **Avoid pairing with:** other explosion visual or crater overhaul mods (they overlap; turn off `explosions_reimagined:natural_craters` if another mod shapes craters).
+- **Minor caveats:**
+  - **Other shader mods / alternative renderers** (outside Iris) may not render flashes, shockwaves, or water ripples.
+  - **Audio / acoustics mods & explosion sound packs:** this mod replaces vanilla explosion audio with its own distance-delayed, wall-muffled sound system while enabled.
+  - **Opt-in `rubble` game rule** (off by default): launches real falling blocks, which can land outside the blast area and may interact differently with claim or block-logging mods.
+
+Found a compatibility issue? [Open an issue](https://github.com/Poitchin/ExplosionsReimagined/issues).
 
 ## Blast profiles (resource packs & mods)
 

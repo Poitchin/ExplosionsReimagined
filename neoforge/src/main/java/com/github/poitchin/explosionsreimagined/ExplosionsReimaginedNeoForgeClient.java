@@ -2,10 +2,10 @@ package com.github.poitchin.explosionsreimagined;
 
 import com.github.poitchin.explosionsreimagined.client.BlastClient;
 import com.github.poitchin.explosionsreimagined.client.BlastProfiles;
+import com.github.poitchin.explosionsreimagined.client.BoomCommand;
 import com.github.poitchin.explosionsreimagined.client.BoomConfigScreen;
 import com.github.poitchin.explosionsreimagined.network.BlastPayload;
 import net.minecraft.client.Minecraft;
-import net.minecraft.commands.Commands;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -23,10 +23,8 @@ public class ExplosionsReimaginedNeoForgeClient {
     public ExplosionsReimaginedNeoForgeClient(IEventBus modBus, ModContainer container) {
         modBus.addListener(FMLClientSetupEvent.class, event -> event.enqueueWork(BlastClient::init));
         container.registerExtensionPoint(IConfigScreenFactory.class, (mod, parent) -> new BoomConfigScreen(parent));
-        NeoForge.EVENT_BUS.addListener(RegisterClientCommandsEvent.class, event -> event.getDispatcher().register(Commands.literal(ExplosionsReimagined.COMMAND).executes(context -> {
-            BoomConfigScreen.openSoon();
-            return 1;
-        })));
+        NeoForge.EVENT_BUS.addListener(RegisterClientCommandsEvent.class, event ->
+            event.getDispatcher().register(BoomCommand.build((source, message) -> source.sendSuccess(() -> message, false))));
         modBus.addListener(RegisterClientPayloadHandlersEvent.class,
             event -> event.register(BlastPayload.TYPE, (payload, context) -> BlastClient.onPayload(payload)));
         modBus.addListener(AddClientReloadListenersEvent.class, event -> event.addListener(BlastProfiles.ID, new BlastProfiles()));

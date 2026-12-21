@@ -1,0 +1,74 @@
+package com.github.poitchin.explosionsreimagined.client;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import net.minecraft.SharedConstants;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.block.Blocks;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/** Ground-dust wave reach, falloff, surface looseness, and airborne dust tinting. */
+class GroundDustTest {
+    @BeforeAll
+    static void bootstrap() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
+    @Test
+    void waveFrontExpandsMonotonicallyToReach() {
+        float reach = GroundDust.reach(4.0F, 1.0F);
+        assertEquals(16.0F, reach, 1.0E-5F);
+        float last = -1.0F;
+        for (int age = 0; age <= GroundDust.TICKS; age++) {
+            float now = GroundDust.radiusAt(reach, age, GroundDust.TICKS);
+            assertTrue(now > last, "age " + age);
+            last = now;
+        }
+        assertEquals(reach, last, 1.0E-5F);
+        // Huge chain surges cap their scan reach so they stay bounded.
+        assertTrue(GroundDust.reach(50.0F, 1.5F) < 100.0F);
+    }
+
+    @Test
+    void falloffWeakensWithDistance() {
+        assertEquals(1.0F, GroundDust.falloff(0.0F, 22.0F), 1.0E-6F);
+        assertEquals(0.0F, GroundDust.falloff(22.0F, 22.0F), 1.0E-6F);
+        assertEquals(0.0F, GroundDust.falloff(30.0F, 22.0F), 1.0E-6F);
+        assertTrue(GroundDust.falloff(6.0F, 22.0F) > GroundDust.falloff(12.0F, 22.0F));
+        assertTrue(GroundDust.falloff(12.0F, 22.0F) > GroundDust.falloff(18.0F, 22.0F));
+    }
+
+    @Test
+    void looseGroundThrowsMoreDustThanHardOrSlickGround() {
+        float sand = GroundDust.looseness(Blocks.SAND.defaultBlockState());
+        float snow = GroundDust.looseness(Blocks.SNOW_BLOCK.defaultBlockState());
+        float grass = GroundDust.looseness(Blocks.GRASS_BLOCK.defaultBlockState());
+        float stone = GroundDust.looseness(Blocks.STONE.defaultBlockState());
+        float ice = GroundDust.looseness(Blocks.ICE.defaultBlockState());
+        float glass = GroundDust.looseness(Blocks.GLASS.defaultBlockState());
+
+        assertTrue(sand > grass);
+        assertTrue(snow > grass);
+        assertTrue(grass > stone);
+        assertTrue(stone > 0.0F);
+        assertEquals(0.0F, ice);
+        assertEquals(0.0F, glass);
+    }
+
+    @Test
+    void dustColorRespectsSnowGrassAndSand() {
+        int snow = GroundDust.dustColor(0xFFFFFF, false, true);
+        assertTrue((snow >> 16 & 0xFF) > 235 && (snow >> 8 & 0xFF) > 240 && (snow & 0xFF) > 245);
+
+        int grass = GroundDust.dustColor(0x7FB238, true, false);
+        // Green grass should pull toward warm brown earth, not stay bright green.
+        assertTrue((grass >> 16 & 0xFF) > (grass >> 8 & 0xFF) - 10);
+
+        int redSand = GroundDust.dustColor(0xD87F33, false, false);
+        // Red sand keeps its warm orange-red character.
+        assertTrue((redSand >> 16 & 0xFF) > (redSand & 0xFF) + 60);
+    }
+}

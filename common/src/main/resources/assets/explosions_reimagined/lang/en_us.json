@@ -41,5 +41,9 @@
   "options.explosions_reimagined.camera_shake": "Camera Shake",
   "options.explosions_reimagined.camera_shake.tooltip": "Also follows the game's Damage Tilt setting.",
   "options.explosions_reimagined.delayed_sound": "Delayed Sound",
-  "options.explosions_reimagined.delayed_sound.tooltip": "You see a distant explosion before you hear it."
+  "options.explosions_reimagined.delayed_sound.tooltip": "You see a distant explosion before you hear it.",
+  "commands.explosions_reimagined.query": "Explosion setting %s is currently set to: %s",
+  "commands.explosions_reimagined.set": "Explosion setting %s is now set to: %s",
+  "commands.explosions_reimagined.reset": "Explosion setting %s reset to default (%s)",
+  "commands.explosions_reimagined.reset.all": "All explosion settings reset to defaults"
 }
