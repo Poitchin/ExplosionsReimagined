@@ -109,6 +109,8 @@ public final class Shockwave {
         }
     }
 
+    /** How much stronger the wave of something huge is. */
+    static final float SURGE = 1.55F;
     private static final List<Shell> SHELLS = new ArrayList<>();
 
     private Shockwave() {
@@ -149,7 +151,7 @@ public final class Shockwave {
         if (SHELLS.size() >= MAX_SHELLS) {
             SHELLS.removeFirst();
         }
-        add(level, boom, 1.55F);
+        add(level, boom, SURGE);
     }
 
     /**

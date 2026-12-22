@@ -282,13 +282,15 @@ public final class BoomAudio {
             nextThump = clock + DEEP_GAP;
         }
         float rumble = mix.rumble * sound.rumble();
-        if (blast.surge && blast.radius >= Chain.BIG) {
+        // Fades in on the way up to a huge blast, rather than starting there.
+        float near = blast.surge ? 1.0F : Chain.nearBigAt(blast.center, blast.radius);
+        if (near > 0.0F) {
             float big = Math.clamp((blast.radius - Chain.BIG) / 36.0F, 0.0F, 1.0F);
             float wetRumble = inWater ? 0.5F : Mth.lerp(blast.wet, 1.0F, 0.7F);
             float nearFade = (float) Math.pow(1.0 - Math.clamp(heard, 0.0, 1.0), 1.25);
             // Huge blasts carry deep rolling thunder even up close, plus a trailing rumble echo that grows with power.
-            rumble = Math.max(rumble, (0.28F + 0.42F * big) * nearFade * wetRumble * sound.rumble());
-            if (blast.radius >= 16.0F && LATER.size() < MAX_LATER) {
+            rumble = Math.max(rumble, near * (0.28F + 0.42F * big) * nearFade * wetRumble * sound.rumble());
+            if (blast.surge && blast.radius >= 16.0F && LATER.size() < MAX_LATER) {
                 float echoVol = (0.30F + 0.45F * big) * nearFade * wetRumble * sound.rumble();
                 if (echoVol >= 0.02F) {
                     int echoDelay = 10 + Math.round(big * 10.0F);

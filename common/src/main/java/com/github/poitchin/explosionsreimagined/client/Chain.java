@@ -18,6 +18,8 @@ import org.jspecify.annotations.Nullable;
 final class Chain {
     /** The size, in an explosion's power, at which it becomes more than the sum of its blasts: 27 TNT, or one blast of power 12. */
     static final float BIG = 12.0F;
+    /** From here on a single blast takes on more and more of what a {@link #BIG} one does, so that isn't a sudden jump. */
+    private static final float NEAR_BIG = 8.0F;
     private static final float SURGE_STEP = 1.5F;
     /** It is over after this long without a blast, in ticks. */
     private static final int QUIET = 40;
@@ -210,6 +212,16 @@ final class Chain {
             }
         }
         return nearest;
+    }
+
+    /** How close a single blast of this power comes to a {@link #BIG} one, 0..1. */
+    static float nearBig(float radius) {
+        return Math.clamp((radius - NEAR_BIG) / (BIG - NEAR_BIG), 0.0F, 1.0F);
+    }
+
+    /** As {@link #nearBig(float)}, for a blast here: 0 in the middle of something big, which has its own flash, wave and rumble. */
+    static float nearBigAt(Vec3 center, float radius) {
+        return isBigAt(center) ? 0.0F : nearBig(radius);
     }
 
     /** Whether this is in the middle of something so big that one blast more or less hardly counts. */

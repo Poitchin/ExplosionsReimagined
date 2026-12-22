@@ -115,15 +115,20 @@ final class BlastEffects {
         int dust = ground == null ? 0x9A9A9A : ground.color();
         int smoke = mix(profile.smoke().color(), dust, profile.smoke().ground());
         if (!surged && BoomConfig.get().shockwave && profile.shockwave().strength() > 0.0F && shareOfCrowd > 0.4F && distance < radius * 30.0F) {
-            Shockwave.add(level, boom, 1.0F - 0.6F * confined);
+            Shockwave.add(level, boom, (1.0F - 0.6F * confined) * Mth.lerp(Chain.nearBigAt(center, radius), 1.0F, Shockwave.SURGE));
         }
         if (!surged && amount > 0.0F && profile.dust() > 0.0F && shareOfCrowd > 0.4F && distance < radius * 30.0F) {
             GroundDust.add(boom, amount * profile.dust() * dry);
         }
+        // Just short of a mushroom cloud, a blast starts to raise one: it burns and smokes for longer, the middle of its
+        // fireball climbs away and the top spreads, with a stem under it.
+        float bloom = hasCloud || water != null ? 0.0F : Chain.nearBig(radius) * (1.0F - confined);
+        float burn = profile.fire().burn() * (1.0F + 1.2F * bloom);
+        float last = linger * (1.0F + 1.3F * bloom);
         // Always record in SMOULDERING so shareOfCrowd() throttles crowded underwater chains too,
         // but don't emit a lingering crater smoke column from open water, from under ice, or under a rising mushroom cloud.
         float smoulderAmount = water != null ? (water.capped() || water.under() >= 0.4F || ground == null ? 0.0F : amount * dry)
-            : hasCloud ? 0.0F : amount;
+            : hasCloud ? 0.0F : amount * (1.0F + 0.4F * bloom);
         float visualRadius = Math.min(radius, Boom.MAX_RADIUS);
         SMOULDERING.add(new Smoulder(center, visualRadius, smoulderAmount, smoke, profile, 30 + (int) (visualRadius * 7.0F),
             water == null ? Double.NaN : water.surface()));
@@ -163,7 +168,7 @@ final class BlastEffects {
                 double reach = fireRadius * frac;
                 double speed = reach * (compactFire ? 0.22 : 0.30) * (along ? openness.push() : 1.0);
                 float size = puff * (1.1F + random.nextFloat() * 0.7F);
-                int fire = Math.max((int) ((7 + random.nextInt(8)) * profile.fire().burn()), 1);
+                int fire = Math.max((int) ((7 + random.nextInt(8)) * burn), 1);
                 double x = center.x + way.x * 0.3 * puff;
                 double y = center.y + way.y * 0.3 * puff;
                 double z = center.z + way.z * 0.3 * puff;
@@ -175,11 +180,16 @@ final class BlastEffects {
                     continue;
                 }
                 double horiz = Math.hypot(way.x, way.z) * frac;
-                double rise = fireballRise(scale, horiz, random, along);
+                double rise = fireballRise(scale, horiz, bloom, random.nextDouble(), along);
+                double spread = 0.022 * bloom * Math.clamp(way.y * 1.6, 0.0, 1.0);
                 engine.add(new PuffParticle(level, x, y, z, way.x * speed, way.y * speed, way.z * speed, flames, fire,
-                    fire + (int) ((34 + random.nextInt(46)) * linger),
-                    size * 0.55F, size * 1.40F, 0.24F, along ? 0.82 : 0.72, 0.0, smoke).buoyant(rise));
+                    fire + (int) ((34 + random.nextInt(46)) * last),
+                    size * 0.55F, size * 1.40F, 0.24F, along ? 0.82 : 0.72, 0.0, smoke).buoyant(rise).spreading(way.x * spread, way.z * spread));
             }
+        }
+
+        if (!cloudFireball && bloom > 0.0F) {
+            stem(engine, level, boom, fireRadius, puff, amount, bloom, burn, last, smoke, random);
         }
 
         float emberScale = Math.min(radius, 32.0F) / 4.0F;
@@ -218,6 +228,31 @@ final class BlastEffects {
                     center.z + Math.sin(angle) * out, Math.cos(angle) * speed, 0.02 + random.nextDouble() * 0.04, Math.sin(angle) * speed,
                     24 + random.nextInt(26), size * 0.5F, size * 1.5F, 0.16F, 0.87, 0.001, light));
             }
+        }
+    }
+
+    /**
+     * What ties a fireball that climbs away to its crater. Its billows start together and rise at evenly spaced speeds, from
+     * not at all to a good part of the fireball's own, so the stem stretches with the cloud, no gap opens in it, and it ends
+     * inside the cap rather than poking out of the top.
+     */
+    private static void stem(ParticleEngine engine, ClientLevel level, Boom boom, float fireRadius, float puff, float amount, float bloom, float burn,
+        float last, int smoke, RandomSource random) {
+        Vec3 center = boom.center();
+        BlastProfile profile = boom.profile();
+        Sprites.Flames flames = Sprites.flames(profile.fire());
+        int billows = count(random, 30.0F * amount * profile.fire().amount() * Mth.sqrt(bloom));
+        for (int i = 0; i < billows; i++) {
+            float high = (i + random.nextFloat()) / billows;
+            double angle = random.nextDouble() * Math.PI * 2.0;
+            // Widest at the foot.
+            double out = Math.sqrt(random.nextDouble()) * fireRadius * (0.20 - 0.08 * high);
+            float size = puff * (0.75F + random.nextFloat() * 0.35F);
+            int fire = Math.max((int) ((6 + random.nextInt(6)) * (0.5F + 0.5F * high) * burn), 1);
+            engine.add(new PuffParticle(level, center.x + Math.cos(angle) * out, center.y + 0.3 * puff * high, center.z + Math.sin(angle) * out,
+                0.0, high * fireRadius * 0.10, 0.0, flames, fire,
+                fire + (int) ((58 + random.nextInt(22)) * last),
+                size * 0.55F, size * 1.40F, 0.24F, 0.72, 0.0, smoke).buoyant(stemRise(fireRadius / 4.0F, high, bloom)));
         }
     }
 
@@ -476,12 +511,25 @@ final class BlastEffects {
         return new Vec3(Math.cos(angle) * flat, y, Math.sin(angle) * flat);
     }
 
-    /** Buoyant upward drift for fireball smoke: hotter core rises faster than outer rim, and scales gently with blast size. */
-    static double fireballRise(float scale, double horiz, RandomSource random, boolean along) {
+    /**
+     * Buoyant upward drift for fireball smoke: hotter core rises faster than outer rim, and scales gently with blast size.
+     *
+     * @param horiz how far out from the middle, 0..1
+     * @param bloom how close the blast comes to raising a mushroom cloud, 0..1, which lifts the core more still
+     * @param luck  0..1, as no two billows rise alike
+     */
+    static double fireballRise(float scale, double horiz, float bloom, double luck, boolean along) {
         double sizeBoost = Mth.sqrt(Math.max(scale, 0.35F));
-        double core = 1.0 - 0.55 * Math.clamp(horiz, 0.0, 1.0);
-        double base = (0.085 + random.nextDouble() * 0.045) * sizeBoost * (0.55 + 0.75 * core);
+        double out = Math.clamp(horiz, 0.0, 1.0);
+        double core = 1.0 - 0.55 * out;
+        double base = (0.085 + luck * 0.045) * sizeBoost * (0.55 + 0.75 * core) * (1.0 + 0.7 * bloom * (1.0 - out));
         return along ? base * 0.65 : base;
+    }
+
+    /** How fast a billow of the stem rises, by how high in it, 0..1. The top keeps up with the fireball's rim, but not with its core. */
+    static double stemRise(float scale, float high, float bloom) {
+        // Never quite nothing, or it wouldn't count as buoyant.
+        return Math.max(high * 0.64 * fireballRise(scale, 0.0, bloom, 0.5, false), 0.004);
     }
 
     /** Delayed crater after-smoulder envelope: silent while the fireball fills the pit, then ramps in softly and fades out. */
@@ -496,7 +544,7 @@ final class BlastEffects {
 
     /** Softens non-cloud fireball spread above charged-creeper scale so power 8–11 stays dense and never overshadows power-12 mushroom clouds. */
     static float fireballRadius(float radius) {
-        return radius <= 6.0F ? radius : 6.0F + Math.min(radius - 6.0F, 12.0F) * 0.32F;
+        return radius <= 6.0F ? radius : 6.0F + Math.min(radius - 6.0F, 12.0F) * 0.45F;
     }
 
     /** Softens sprite size above charged-creeper scale so huge blasts stay crisp instead of giant blocky quads. */

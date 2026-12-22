@@ -62,6 +62,9 @@ final class MushroomCloud {
     private int unfed;
     /** How far the ring has rolled, in radians. */
     private float rolled;
+    /** Where on the ring, and around its tube, the first billow of the cap sits. The rest follow from it, see {@link #spread}. */
+    private final float firstAround;
+    private final float firstStart;
 
     private MushroomCloud(ClientLevel level, Vec3 center, float size, float share, BlastProfile profile, @Nullable Ground ground, boolean burst) {
         this.level = level;
@@ -78,6 +81,8 @@ final class MushroomCloud {
         this.flames = Sprites.flames(profile.fire());
         int dust = ground == null ? 0x8A7460 : ground.color();
         this.smoke = BlastEffects.mix(profile.smoke().color(), dust, profile.smoke().ground() * 0.7F);
+        this.firstAround = level.getRandom().nextFloat();
+        this.firstStart = level.getRandom().nextFloat();
     }
 
     static void clear() {
@@ -121,13 +126,15 @@ final class MushroomCloud {
 
     /**
      * Maps explosion power ({@link Chain#BIG}..{@link #MAX_SIZE}) to the cloud's visual scale so a power-12 mushroom
-     * cloud starts unmistakably larger than a power-11 non-cloud plume while staying 1:1 at power 32 and scaling smoothly
-     * up to power 48.
+     * cloud starts a step larger than a power-11 non-cloud plume while staying 1:1 at power 32 and scaling smoothly up to
+     * power 48. The smallest clouds are held back a little, less and less up to power 20, to keep that step small.
      */
     static float cloudScale(float power) {
         float capped = Math.min(power, MAX_SIZE);
         if (capped <= 32.0F) {
-            return 20.0F + Math.max(capped - Chain.BIG, 0.0F) * 0.60F;
+            float over = Math.max(capped - Chain.BIG, 0.0F);
+            float small = Math.max(1.0F - over / 8.0F, 0.0F);
+            return (20.0F + over * 0.60F) * (1.0F - 0.10F * small * small);
         }
         return 32.0F + (capped - 32.0F) * 0.85F;
     }
@@ -137,7 +144,26 @@ final class MushroomCloud {
     }
 
     private static int capTargetForVisual(float visual, float share) {
-        return (int) ((60.0F + visual * 4.5F) * Math.min(share, 1.5F));
+        return (int) ((72.0F + visual * 5.4F) * Math.min(share, 1.5F));
+    }
+
+    /** The angle around the ring of the cap's nth billow, in radians. */
+    static float aroundFor(int n, float first) {
+        return spread(n, 0.7548776662466927, first);
+    }
+
+    /** The angle around the ring's tube of the cap's nth billow, in radians, before the ring rolls. */
+    static float startFor(int n, float first) {
+        return spread(n, 0.5698402909980532, first);
+    }
+
+    /**
+     * Spreads the cap's billows evenly over it, however many there are: at random they clump, and leave holes to see the
+     * sky through that open wider as the cap grows. With these two steps (the R2 sequence) each new billow lands in the
+     * widest gap the others left.
+     */
+    private static float spread(int n, double step, float first) {
+        return (float) ((first + n * step) % 1.0) * Mth.TWO_PI;
     }
 
     /** Softens individual billow quad size above power 24 so giant clouds stay detailed up close without shrinking the cloud. */
@@ -304,8 +330,8 @@ final class MushroomCloud {
             this.stem = stem;
             this.spare = spare;
             this.counted = !stem;
-            this.around = random.nextFloat() * Mth.TWO_PI;
-            this.start = random.nextFloat() * Mth.TWO_PI;
+            this.around = stem ? random.nextFloat() * Mth.TWO_PI : aroundFor(cloud.capMade, cloud.firstAround);
+            this.start = stem ? random.nextFloat() * Mth.TWO_PI : startFor(cloud.capMade, cloud.firstStart);
             // Mostly near the skin, where it is seen; a burst fireball fills slightly deeper into its core.
             float skin = cloud.burst ? 0.20F : 0.35F;
             this.deep = stem ? (float) Math.sqrt(random.nextFloat()) : skin + (1.0F - skin) * (float) Math.sqrt(random.nextFloat());

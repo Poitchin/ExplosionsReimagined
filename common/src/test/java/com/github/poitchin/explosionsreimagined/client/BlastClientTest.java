@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
@@ -191,6 +192,45 @@ class BlastClientTest {
     }
 
     @Test
+    void stemReachesTheFireballButNeverOvertakesIt() {
+        for (float radius = 9.0F; radius <= Chain.BIG; radius++) {
+            float scale = BlastEffects.fireballRadius(radius) / 4.0F;
+            float bloom = Chain.nearBig(radius);
+            double top = BlastEffects.stemRise(scale, 1.0F, bloom);
+            // Slower and it is left behind as a cloud of its own; faster and it pokes out of the top.
+            assertTrue(top >= BlastEffects.fireballRise(scale, 1.0, bloom, 0.5, false));
+            assertTrue(top < BlastEffects.fireballRise(scale, 0.0, bloom, 0.0, false));
+            // The foot stays in the crater, and everything between is spread evenly.
+            assertTrue(BlastEffects.stemRise(scale, 0.0F, bloom) < top * 0.05);
+            assertEquals(top * 0.5, BlastEffects.stemRise(scale, 0.5F, bloom), 1.0E-6);
+        }
+    }
+
+    @Test
+    void capBillowsLeaveNoPartOfTheCapBare() {
+        int sectors = 9;
+        int rings = 6;
+        int billows = MushroomCloud.capTarget(12.0F, 1.0F);
+        RandomSource random = RandomSource.create(5L);
+        for (int cloud = 0; cloud < 50; cloud++) {
+            float around = random.nextFloat();
+            float start = random.nextFloat();
+            // From the first billow, and from the middle of a long chain that replaces its worn out ones.
+            for (int from : new int[] {0, 1000}) {
+                boolean[] filled = new boolean[sectors * rings];
+                for (int n = from; n < from + billows; n++) {
+                    int sector = (int) (MushroomCloud.aroundFor(n, around) / Mth.TWO_PI * sectors) % sectors;
+                    int ring = (int) (MushroomCloud.startFor(n, start) / Mth.TWO_PI * rings) % rings;
+                    filled[sector * rings + ring] = true;
+                }
+                for (boolean part : filled) {
+                    assertTrue(part);
+                }
+            }
+        }
+    }
+
+    @Test
     void burstMushroomCloudExpandsFromFireballIntoCapAndScalesBurn() {
         // Single high-power blasts and tight same-tick stacks launch as unified burst fireballs; scattered or multi-tick chains do not.
         assertTrue(Chain.isBurst(0, 12.0F, 12.0F, 0.0));
@@ -231,10 +271,10 @@ class BlastClientTest {
         assertTrue(hotRise > coolRise && coolRise > 0.0);
 
         // Hotter fireball core rises faster than its outer rim, larger blasts rise faster, and tunnel jets stay lower.
-        double coreTnt = BlastEffects.fireballRise(1.0F, 0.0, RandomSource.create(1L), false);
-        double rimTnt = BlastEffects.fireballRise(1.0F, 1.0, RandomSource.create(1L), false);
-        double coreCharged = BlastEffects.fireballRise(1.5F, 0.0, RandomSource.create(1L), false);
-        double tunnelTnt = BlastEffects.fireballRise(1.0F, 0.0, RandomSource.create(1L), true);
+        double coreTnt = BlastEffects.fireballRise(1.0F, 0.0, 0.0F, 0.5, false);
+        double rimTnt = BlastEffects.fireballRise(1.0F, 1.0, 0.0F, 0.5, false);
+        double coreCharged = BlastEffects.fireballRise(1.5F, 0.0, 0.0F, 0.5, false);
+        double tunnelTnt = BlastEffects.fireballRise(1.0F, 0.0, 0.0F, 0.5, true);
         assertTrue(coreTnt > rimTnt);
         assertTrue(coreCharged > coreTnt);
         assertTrue(tunnelTnt < coreTnt);
@@ -252,15 +292,24 @@ class BlastClientTest {
         // Vanilla blasts up to charged creeper keep their exact fireball radius; power 7..11 softens smoothly.
         assertEquals(4.0F, BlastEffects.fireballRadius(4.0F), 1.0E-5F);
         assertEquals(6.0F, BlastEffects.fireballRadius(6.0F), 1.0E-5F);
-        assertTrue(BlastEffects.fireballRadius(11.0F) > 6.0F && BlastEffects.fireballRadius(11.0F) < 8.5F);
+        assertTrue(BlastEffects.fireballRadius(11.0F) > 6.0F && BlastEffects.fireballRadius(11.0F) < 9.0F);
 
         // Power-12 mushroom cloud scale lifts above power-11's softened fireball while staying 1:1 at power 32 and growing to 48.
-        assertEquals(20.0F, MushroomCloud.cloudScale(12.0F), 1.0E-5F);
+        assertEquals(18.0F, MushroomCloud.cloudScale(12.0F), 1.0E-5F);
         assertEquals(32.0F, MushroomCloud.cloudScale(32.0F), 1.0E-5F);
         assertTrue(MushroomCloud.cloudScale(48.0F) > MushroomCloud.cloudScale(32.0F));
         // Mature power-12 mushroom cap clearly exceeds power-11's non-cloud fireball travel.
         float power11Reach = BlastEffects.fireballRadius(11.0F) * (0.30F / (1.0F - 0.72F));
-        assertTrue(MushroomCloud.capReach(12.0F, 12.0F, true) > power11Reach);
-        assertTrue(MushroomCloud.capReach(12.0F, 40.0F, true) > power11Reach * 1.4F);
+        assertTrue(MushroomCloud.capReach(12.0F, 15.0F, true) > power11Reach);
+        assertTrue(MushroomCloud.capReach(12.0F, 40.0F, true) > power11Reach * 1.2F);
+        // But not by so much that it looks like another kind of blast altogether.
+        assertTrue(MushroomCloud.capReach(12.0F, 40.0F, true) < power11Reach * 1.4F);
+        for (float size = 12.0F; size < 48.0F; size++) {
+            assertTrue(MushroomCloud.cloudScale(size + 1.0F) > MushroomCloud.cloudScale(size));
+        }
+        // What only a huge blast had fades in on the way there, and vanilla's own blasts get none of it.
+        assertEquals(0.0F, Chain.nearBig(7.0F));
+        assertTrue(Chain.nearBig(9.0F) > 0.0F && Chain.nearBig(9.0F) < Chain.nearBig(11.0F));
+        assertEquals(1.0F, Chain.nearBig(Chain.BIG));
     }
 }

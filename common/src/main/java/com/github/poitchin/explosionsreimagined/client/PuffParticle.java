@@ -21,6 +21,9 @@ class PuffParticle extends SingleQuadParticle {
     /** The share of its smoke life a puff stays whole before it starts to fray. */
     private static final float WHOLE = 0.3F;
 
+    /** When a puff starts to spread, in ticks. */
+    private static final int SPREAD_AFTER = 6;
+
     final int variant;
     private final int fireTicks;
     private final Sprites.Flames flames;
@@ -34,6 +37,8 @@ class PuffParticle extends SingleQuadParticle {
     private final double lift;
     private final float spin;
     private double rise;
+    private double spreadX;
+    private double spreadZ;
     private Solids.Medium medium = Solids.Medium.AIR;
 
     /**
@@ -92,6 +97,13 @@ class PuffParticle extends SingleQuadParticle {
         return this;
     }
 
+    /** Pushes the puff outward a little each tick once the blast itself has let go of it, so the top of a tall plume widens. */
+    PuffParticle spreading(double x, double z) {
+        this.spreadX = x;
+        this.spreadZ = z;
+        return this;
+    }
+
     static double nextVerticalSpeed(double yd, double drag, double rise, int age, int lifetime) {
         if (rise > 0.0) {
             float hot = Math.clamp(1.0F - (float) age / Math.max(lifetime, 1), 0.0F, 1.0F);
@@ -113,6 +125,10 @@ class PuffParticle extends SingleQuadParticle {
         }
         if (this.rise <= 0.0) {
             this.yd += this.lift;
+        }
+        if (this.age > SPREAD_AFTER) {
+            this.xd += this.spreadX;
+            this.zd += this.spreadZ;
         }
         this.drift();
         this.xd *= this.drag;
