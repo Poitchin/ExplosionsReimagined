@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
@@ -85,6 +86,82 @@ class BlastClientTest {
         // Dry and submerged blasts never share a chain.
         assertFalse(Chain.joins(SPOT, 16.0F, 0, true, SPOT, 4.0F, false));
         assertFalse(Chain.joins(SPOT, 16.0F, 0, false, SPOT, 4.0F, true));
+    }
+
+    /** Sets off TNT in one spot, this many ticks apart, and returns the size of the chain after the last. */
+    private static float chainOf(int blasts, int gap) {
+        Chain.clear();
+        Boom tnt = new Boom(SPOT, 4.0F, false, BlastProfile.USUAL, null, null, null);
+        for (int i = 0; i < blasts; i++) {
+            Chain.feed(null, null, List.of(tnt));
+            if (i < blasts - 1) {
+                for (int tick = 0; tick < gap; tick++) {
+                    Chain.tick();
+                }
+            }
+        }
+        float size = Chain.near(SPOT).size();
+        Chain.clear();
+        return size;
+    }
+
+    @Test
+    void slowMachinesNeverAddUpToAMushroomCloud() {
+        // One TNT every second or more, for minutes. (Reaching BIG would surge, which can't be done without a level.)
+        for (int gap : new int[] {20, 30, 40}) {
+            assertTrue(chainOf(200, gap) < Chain.BIG, "gap " + gap);
+        }
+        // TNT setting off TNT keeps all its energy: 26 are just short of a surge, and one more makes it.
+        for (int gap : new int[] {1, 5, 15}) {
+            assertEquals(Math.cbrt(26 * 64.0), chainOf(26, gap), 1.0E-3, "gap " + gap);
+        }
+    }
+
+    @Test
+    void stemStaysWholeAfterTheLastBlast() {
+        // While blasts feed it, what is at the foot gets to the cap.
+        float fed = 0.0F;
+        for (int i = 0; i < 80; i++) {
+            fed = MushroomCloud.drawnUp(fed, 0);
+        }
+        assertEquals(1.0F, fed);
+        // After the last one, billows that joined at different times stay strung out from the foot to the cap.
+        float last = 1.0F;
+        for (int joined = 0; joined < MushroomCloud.STEM_FED; joined += 10) {
+            float risen = 0.0F;
+            for (int quiet = joined; quiet < 210; quiet++) {
+                risen = MushroomCloud.drawnUp(risen, quiet);
+            }
+            assertTrue(last - risen < 0.2F, "gap in the stem under " + last);
+            last = risen;
+        }
+        assertTrue(last < 0.25F, "stem left the ground: " + last);
+    }
+
+    @Test
+    void blocksBreakingByTheHundredLeaveRoomForTheBlast() {
+        BreakLimit limit = new BreakLimit(32, 25);
+        long now = 1_000_000L;
+        int let = 0;
+        for (int i = 0; i < 500; i++) {
+            let += limit.hasRoom(now) ? 1 : 0;
+        }
+        assertEquals(32, let);
+        // Blocks broken one at a time, however fast, always get through.
+        now += 5_000L;
+        for (int i = 0; i < 100; i++) {
+            assertTrue(limit.hasRoom(now + i * 50L));
+        }
+    }
+
+    @Test
+    void cloudOutlastsItsLastBillow() {
+        // The longest billow lives 339 ticks, times linger; without its cloud it would hang still in the air.
+        for (float linger : new float[] {0.7F, 1.0F, 1.5F}) {
+            assertTrue(MushroomCloud.lasts(true, (int) (339 * linger), linger));
+            assertFalse(MushroomCloud.lasts(true, (int) (339 * linger) + 5, linger));
+        }
+        assertTrue(MushroomCloud.lasts(false, 10_000, 1.0F));
     }
 
     @Test

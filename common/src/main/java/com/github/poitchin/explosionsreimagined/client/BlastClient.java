@@ -136,6 +136,12 @@ public final class BlastClient {
         if (minecraft.isPaused()) {
             return;
         }
+        if (!minecraft.level.tickRateManager().runsNormally()) {
+            // Under /tick freeze particles stand still, and so must all that moves with them. What was heard or felt goes on.
+            BoomAudio.tick(minecraft);
+            CameraShake.tick();
+            return;
+        }
         clock++;
         MATCHER.expire(clock);
         if (!PENDING.isEmpty()) {

@@ -13,6 +13,7 @@
   "client": [
     "client.CameraMixin",
     "client.ClientPacketListenerMixin",
+    "client.LevelEventHandlerMixin",
     "client.ParticleEngineMixin",
     "client.RenderPipelinesAccessor",
     "client.RenderPipelinesMixin",

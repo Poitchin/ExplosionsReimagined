@@ -21,6 +21,12 @@ final class Chain {
     private static final float SURGE_STEP = 1.5F;
     /** It is over after this long without a blast, in ticks. */
     private static final int QUIET = 40;
+    /**
+     * TNT set off by other TNT follows within this, in ticks. Blasts further apart, as from a machine, fade from memory:
+     * else after enough of them a single TNT would go off as if it were dozens.
+     */
+    private static final int GAP = 15;
+    private static final double FADE = 0.98;
     private static final double REACH = 40.0;
     private static final int MAX_CHAINS = 4;
 
@@ -192,7 +198,7 @@ final class Chain {
         return picked;
     }
 
-    private static @Nullable Chain near(Vec3 center) {
+    static @Nullable Chain near(Vec3 center) {
         Chain nearest = null;
         double best = Double.MAX_VALUE;
         for (Chain chain : CHAINS) {
@@ -262,11 +268,18 @@ final class Chain {
             chain.age++;
             if (chain.cloud != null) {
                 chain.cloud.feed(chain.size(), chain.quiet);
+                if (chain.cloud.isSpent()) {
+                    // Blasts smoke for themselves again, and the next surge raises a new one.
+                    chain.cloud = null;
+                }
             }
             if (chain.column != null) {
                 chain.column.feed(chain.size(), chain.quiet, chain.silent);
             }
-            if (++chain.quiet > QUIET) {
+            if (++chain.quiet > GAP && chain.nextSurge == BIG) {
+                chain.energy *= FADE;
+            }
+            if (chain.quiet > QUIET) {
                 it.remove();
             }
         }

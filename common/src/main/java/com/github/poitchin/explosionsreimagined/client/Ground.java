@@ -3,6 +3,7 @@ package com.github.poitchin.explosionsreimagined.client;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.block.TntBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
@@ -34,7 +35,8 @@ public record Ground(double y, int color) {
                     pos.set(Mth.floor(center.x) + dx * step, Mth.floor(center.y) + dy, Mth.floor(center.z) + dz * step);
                     BlockState state = level.getBlockState(pos);
                     int color = state.isAir() ? 0 : state.getMapColor(level, pos).col;
-                    if (color == 0 || !state.isCollisionShapeFullBlock(level, pos)) {
+                    // TNT is what blows up, not what it stands on: a pile's dust would be red, and hang at the top of the pile.
+                    if (color == 0 || state.getBlock() instanceof TntBlock || !state.isCollisionShapeFullBlock(level, pos)) {
                         continue;
                     }
                     red += color >> 16 & 0xFF;

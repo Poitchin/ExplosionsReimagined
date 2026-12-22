@@ -20,11 +20,20 @@ import org.jspecify.annotations.Nullable;
  */
 final class MushroomCloud {
     private static final List<MushroomCloud> CLOUDS = new ArrayList<>();
+    /** Clouds still growing. Past this the oldest stops, and only drifts on until its smoke has gone. */
     private static final int MAX_CLOUDS = 3;
     private static final float MAX_SIZE = 48.0F;
     /** How long new billows join the cap after the last blast, and the stem, in ticks. */
     static final int CAP_FED = 10;
-    private static final int STEM_FED = 110;
+    static final int STEM_FED = 110;
+    /** While the cap lifts off, in ticks, the stem forms along its whole length, and gets twice as much, so no gap opens. */
+    private static final int LIFTOFF = 20;
+    /** How long worn out billows in the cap are still replaced after the last blast, in ticks. */
+    private static final int CAP_KEPT = 60;
+    /** However long the blasts go on, one cloud takes in no more after this, in ticks. */
+    private static final int MAX_AGE = 700;
+    /** The longest a billow lasts, in ticks, before the profile's linger. */
+    private static final int BILLOW_LIFE = 340;
 
     private final ClientLevel level;
     private final double x;
@@ -42,9 +51,15 @@ final class MushroomCloud {
     private float size;
     private float wanted;
     private int quiet;
+    /** Billows that fill the cap now, and all it ever got. */
     private int capBillows;
+    private int capMade;
     private float owed;
     private int age;
+    /** Set once it takes no new billows, though those it has still follow it. */
+    private boolean finished;
+    /** Ticks since it last got a new billow. */
+    private int unfed;
     /** How far the ring has rolled, in radians. */
     private float rolled;
 
@@ -75,12 +90,24 @@ final class MushroomCloud {
         if (share <= 0.0F) {
             return null;
         }
-        if (CLOUDS.size() >= MAX_CLOUDS) {
-            CLOUDS.removeFirst();
+        // Never dropped while it has smoke in the air: its billows go only where it takes them, and would hang still.
+        List<MushroomCloud> growing = CLOUDS.stream().filter(cloud -> !cloud.finished).toList();
+        if (growing.size() >= MAX_CLOUDS) {
+            growing.getFirst().finished = true;
         }
         MushroomCloud cloud = new MushroomCloud(level, center, size, share, profile, ground, burst);
         CLOUDS.add(cloud);
         return cloud;
+    }
+
+    /** Whether it is too old to stand for blasts still going off under it. */
+    boolean isSpent() {
+        return this.age >= MAX_AGE;
+    }
+
+    /** Whether a cloud has to be kept: as long as it grows, and then until the last billow it got has gone. */
+    static boolean lasts(boolean finished, int unfed, float linger) {
+        return !finished || unfed <= Math.ceil(BILLOW_LIFE * linger);
     }
 
     /** @param size the size of all that has gone off so far; @param quiet ticks since the last of it */
@@ -193,6 +220,16 @@ final class MushroomCloud {
         return (int) ((8 + random.nextInt(16)) * heat * profile.fire().burn());
     }
 
+    /** How strongly the stem is still drawn up, 1 down to almost nothing: with less to feed it, it slows instead of running dry. */
+    static float draft(int quiet) {
+        return Math.max(1.0F - (float) quiet / STEM_FED, 0.05F);
+    }
+
+    /** Where in the stem a billow is a tick later, 0 at the foot and 1 in the cap. */
+    static float drawnUp(float risen, int quiet) {
+        return Math.min(risen + (0.011F + 0.018F * (1.0F - risen)) * draft(quiet), 1.0F);
+    }
+
     static void tickAll(Minecraft minecraft) {
         CLOUDS.removeIf(cloud -> !cloud.tick(minecraft));
     }
@@ -200,26 +237,31 @@ final class MushroomCloud {
     private boolean tick(Minecraft minecraft) {
         this.age++;
         this.quiet++;
+        this.unfed++;
+        this.finished |= this.age >= MAX_AGE || this.quiet >= STEM_FED;
         this.size += (this.wanted - this.size) * 0.07F;
         this.rolled += 0.012F + 0.10F * (float) Math.exp(-this.age / 70.0);
         RandomSource random = this.level.getRandom();
-        if (this.quiet < CAP_FED) {
-            int most = capTargetForVisual(this.wanted, this.share);
+        int most = capTargetForVisual(this.wanted, this.share);
+        // Once it has had them all, only what a long chain wears out is made up for.
+        if (!this.finished && this.quiet < (this.capMade < most ? CAP_FED : CAP_KEPT)) {
             // An instant detonation spawns its full initial fireball cap right on tick 1 so it expands as one mass.
             int rate = this.burst && this.age == 1 ? most : capSpawnRate(most);
             for (int i = 0; i < rate && this.capBillows < most; i++) {
+                this.unfed = 0;
+                minecraft.particleEngine.add(new Billow(this, random, false, this.capMade >= most));
                 this.capBillows++;
-                minecraft.particleEngine.add(new Billow(this, random, false));
+                this.capMade++;
             }
         }
-        if (this.quiet < STEM_FED) {
-            this.owed += 4.0F * Math.min(this.share, 1.5F) * (1.0F - (float) this.quiet / STEM_FED);
+        if (!this.finished) {
+            this.owed += (this.age < LIFTOFF ? 8.0F : 4.0F) * Math.min(this.share, 1.5F) * (1.0F - (float) this.quiet / STEM_FED);
             for (; this.owed >= 1.0F; this.owed--) {
-                minecraft.particleEngine.add(new Billow(this, random, true));
+                this.unfed = 0;
+                minecraft.particleEngine.add(new Billow(this, random, true, false));
             }
         }
-        int lingerTicks = Math.max(1, (int) Math.ceil(260.0F * this.profile.smoke().linger()));
-        return this.age < 700 && this.quiet < STEM_FED + lingerTicks;
+        return lasts(this.finished, this.unfed, this.profile.smoke().linger());
     }
 
     /** The middle of the ring, above the foot. */
@@ -242,19 +284,26 @@ final class MushroomCloud {
 
         private final MushroomCloud cloud;
         private final boolean stem;
+        /** Takes the place of one worn out: smoke from the start, and it swells slowly so it doesn't pop up. */
+        private final boolean spare;
         private final float around;
         private final float start;
         private final float deep;
         private final float big;
         private float risen;
+        /** Whether it still fills its place in the cap. Once it is well frayed, another may take over. */
+        private boolean counted;
 
-        Billow(MushroomCloud cloud, RandomSource random, boolean stem) {
+        Billow(MushroomCloud cloud, RandomSource random, boolean stem, boolean spare) {
             super(cloud.level, cloud.x, cloud.foot, cloud.z, 0.0, 0.0, 0.0, cloud.flames,
-                stem ? stemFireTicks(random, cloud.quiet, cloud.profile) : capFireTicks(random, cloud.power, cloud.profile),
-                (int) ((stem ? 170 + random.nextInt(90) : 210 + random.nextInt(130)) * cloud.profile.smoke().linger()),
+                stem ? stemFireTicks(random, cloud.quiet, cloud.profile) : spare ? 0 : capFireTicks(random, cloud.power, cloud.profile),
+                // What joins the stem late has less time left, so that it goes when the cap does.
+                (int) ((210 + random.nextInt(130) - (stem ? cloud.quiet : 0)) * cloud.profile.smoke().linger()),
                 1.0F, 1.0F, 1.0F, 1.0, 0.0, cloud.smoke);
             this.cloud = cloud;
             this.stem = stem;
+            this.spare = spare;
+            this.counted = !stem;
             this.around = random.nextFloat() * Mth.TWO_PI;
             this.start = random.nextFloat() * Mth.TWO_PI;
             // Mostly near the skin, where it is seen; a burst fireball fills slightly deeper into its core.
@@ -262,7 +311,7 @@ final class MushroomCloud {
             this.deep = stem ? (float) Math.sqrt(random.nextFloat()) : skin + (1.0F - skin) * (float) Math.sqrt(random.nextFloat());
             this.big = 0.75F + random.nextFloat() * 0.5F;
             // While the cap first lifts off, seed the stem along the column so it stays attached from the start.
-            this.risen = stem && cloud.age < 20 ? random.nextFloat() * 0.65F : 0.0F;
+            this.risen = stem && cloud.age < LIFTOFF ? random.nextFloat() * 0.65F : 0.0F;
             this.follow();
             if (cloud.burst && !stem && cloud.age <= 1) {
                 double originY = cloud.foot + cloud.size * 0.12;
@@ -278,6 +327,14 @@ final class MushroomCloud {
 
         @Override
         protected void drift() {
+            if (this.counted && this.age > this.lifetime * 0.65F) {
+                this.counted = false;
+                this.cloud.capBillows--;
+            }
+            if (this.stem && this.risen >= 1.0F && this.cloud.quiet < CAP_FED) {
+                // It is inside the cap, and more comes after it: it wears twice as fast, or a long chain piles them up there.
+                this.age++;
+            }
             this.follow();
         }
 
@@ -286,7 +343,7 @@ final class MushroomCloud {
             float out;
             float up;
             if (this.stem) {
-                this.risen = Math.min(this.risen + 0.011F + 0.018F * (1.0F - this.risen), 1.0F);
+                this.risen = drawnUp(this.risen, c.quiet);
                 // Wide at the foot, drawn in at the waist, and flaring smoothly into the underside of the cap.
                 float r = this.risen;
                 float waist = 0.12F + 0.17F * (1.0F - r) * (1.0F - r) + 0.11F * r * r;
@@ -306,8 +363,8 @@ final class MushroomCloud {
         @Override
         public float getQuadSize(float partialTick) {
             boolean burstCap = this.cloud.burst && !this.stem;
-            float grown = Math.min((this.age + partialTick) / (burstCap ? 4.0F : 8.0F), 1.0F);
-            float swell = burstCap ? 0.50F + 0.50F * grown : 0.35F + 0.65F * grown;
+            float grown = Math.min((this.age + partialTick) / (this.spare ? 30.0F : burstCap ? 4.0F : 8.0F), 1.0F);
+            float swell = this.spare ? grown : burstCap ? 0.50F + 0.50F * grown : 0.35F + 0.65F * grown;
             float open = opened(this.cloud.age);
             float spread = this.stem ? 0.095F : burstCap ? 0.135F + 0.045F * open : 0.11F + 0.07F * open;
             return this.big * swell * billowScale(this.cloud.size) * spread;
