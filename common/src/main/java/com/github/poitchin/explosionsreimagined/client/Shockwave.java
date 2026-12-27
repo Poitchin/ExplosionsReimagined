@@ -34,7 +34,7 @@ public final class Shockwave {
     /** More at once can't be told apart, and each is a lot to draw. */
     private static final int MAX_SHELLS = 4;
     private static final int AROUND = 64;
-    /** Full sphere latitude steps; dry shells start just below level, condensation domes right on the water, wet shells full sphere. */
+    /** Full sphere latitude steps; dry shells on the ground start just below level, condensation domes right on the water, wet shells full sphere. */
     private static final int UP = 40;
     private static final int DRY_START = 15;
     private static final int DOME_START = UP / 2;
@@ -87,17 +87,20 @@ public final class Shockwave {
         final int color;
         /** Under water: the top of it, where it stops (the {@link Ripple} goes on along it); NaN otherwise. */
         final double ceiling;
+        /** How much of a part the ground has in it, 0..1: up in the air it goes out evenly all round. */
+        final float nearGround;
         final int ticks;
         int wait;
         int age;
 
-        Shell(Kind kind, Vec3 center, float reach, float strength, int color, double ceiling, int wait) {
+        Shell(Kind kind, Vec3 center, float reach, float strength, int color, double ceiling, float nearGround, int wait) {
             this.kind = kind;
             this.center = center;
             this.reach = reach;
             this.strength = strength;
             this.color = color;
             this.ceiling = ceiling;
+            this.nearGround = nearGround;
             this.wait = wait;
             int dry = GroundDust.duration(reach);
             this.ticks = kind == Kind.WET ? Math.max(dry / 2, 4) : dry;
@@ -127,7 +130,7 @@ public final class Shockwave {
             strength *= 0.35F + 0.65F * light;
             BlastProfile.Wave look = boom.profile().shockwave();
             strength *= look.strength();
-            float reach = boom.radius() * 5.5F * look.reach();
+            float reach = GroundDust.waveReach(boom);
             int color = look.color();
             Water water = boom.water();
             Kind kind = Kind.DRY;
@@ -142,7 +145,7 @@ public final class Shockwave {
             } else if (water != null) {
                 strength *= 1.0F - water.under();
             }
-            SHELLS.add(new Shell(kind, boom.center(), reach, strength, color, ceiling, 0));
+            SHELLS.add(new Shell(kind, boom.center(), reach, strength, color, ceiling, boom.nearGround(), 0));
         }
     }
 
@@ -174,7 +177,7 @@ public final class Shockwave {
         float reach = Math.min(boom.radius() * 4.5F * look.reach(), 96.0F);
         int color = BlastEffects.mix(look.color(), 0xEEF8FF, 0.65F);
         int wait = Math.round(water.depth() / 8.0F);
-        SHELLS.add(new Shell(Kind.DOME, at, reach, strength, color, Double.NaN, wait));
+        SHELLS.add(new Shell(Kind.DOME, at, reach, strength, color, Double.NaN, 1.0F, wait));
     }
 
     static void tick() {
@@ -188,9 +191,12 @@ public final class Shockwave {
         }
     }
 
-    /** What to draw of one shell this frame, relative to the camera. */
-    /** @param ceiling how far over its middle it stops, or NaN */
-    private record Drawn(Kind kind, Vec3 center, float size, float strength, int color, double ceiling) {
+    /**
+     * What to draw of one shell this frame, relative to the camera.
+     *
+     * @param ceiling how far over its middle it stops, or NaN
+     */
+    private record Drawn(Kind kind, Vec3 center, float size, float strength, int color, double ceiling, float nearGround) {
     }
 
     private record State(List<Drawn> shells) implements ParticleGroupRenderState {
@@ -215,7 +221,7 @@ public final class Shockwave {
             int start = switch (kind) {
                 case WET -> 0;
                 case DOME -> DOME_START;
-                case DRY -> DRY_START;
+                case DRY -> shell.nearGround < 1.0F ? 0 : DRY_START;
             };
             for (int up = start; up < UP; up++) {
                 if (kind == Kind.WET && UNIT_Y[up * AROUND] * size > shell.ceiling) {
@@ -225,16 +231,16 @@ public final class Shockwave {
                 int highRow = (up + 1) * AROUND;
                 for (int i = 0; i < AROUND; i++) {
                     int next = i + 1 == AROUND ? 0 : i + 1;
-                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, lowRow + i, kind);
-                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, highRow + i, kind);
-                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, highRow + next, kind);
-                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, lowRow + next, kind);
+                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, lowRow + i, kind, shell.nearGround);
+                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, highRow + i, kind, shell.nearGround);
+                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, highRow + next, kind, shell.nearGround);
+                    vertex(pose, buffer, cx, cy, cz, size, strength, red, green, blue, lowRow + next, kind, shell.nearGround);
                 }
             }
         }
 
         private static void vertex(PoseStack.Pose pose, VertexConsumer buffer, double cx, double cy, double cz, float size, float strength,
-            float red, float green, float blue, int index, Kind kind) {
+            float red, float green, float blue, int index, Kind kind, float nearGround) {
             float ox = UNIT_X[index];
             float oy = UNIT_Y[index];
             float oz = UNIT_Z[index];
@@ -246,15 +252,31 @@ public final class Shockwave {
             double inv = 1.0 - facing;
             double inv2 = inv * inv;
             float edge = (float) (inv2 * inv2);
-            // In air: thickest along the ground, thinning overhead. Condensation dome: misty across the roof too. Under water: even all round.
+            // In air: thickest along the ground, thinning overhead, but nearly even all round high above it. Condensation dome: misty across the roof too. Under water: even all round.
             float low = switch (kind) {
                 case WET -> 0.75F;
                 case DOME -> 1.0F - 0.35F * Math.max(oy, 0.0F);
-                case DRY -> 1.0F - 0.75F * Math.max(oy, 0.0F);
+                case DRY -> Falloff.dryLow(oy, nearGround);
             };
             float base = kind == Kind.DOME ? 0.04F : 0.02F;
             buffer.addVertex(pose.pose(), (float) ax, (float) ay, (float) az)
                 .setColor(red, green, blue, Math.min((base + 0.42F * edge) * low * strength, 1.0F));
+        }
+    }
+
+    /** Pure vertical opacity math, kept in a nested holder so unit tests can exercise it without loading render pipelines. */
+    static final class Falloff {
+        private Falloff() {
+        }
+
+        /** Vertical opacity falloff of a dry shockwave shell: smooth across the horizon with no seam in mid-air. */
+        static float dryLow(float oy, float nearGround) {
+            if (oy >= 0.0F) {
+                return 1.0F - Mth.lerp(nearGround, 0.2F, 0.75F) * oy;
+            }
+            float below = Math.clamp(-oy / 0.38268343F, 0.0F, 1.0F);
+            float smooth = below * below * (3.0F - 2.0F * below);
+            return Mth.lerp(smooth, 1.0F, 1.0F - nearGround) * (1.0F - 0.2F * (-oy));
         }
     }
 
@@ -274,7 +296,7 @@ public final class Shockwave {
             float age = shell.age + partialTick;
             float left = Math.clamp(1.0F - age / shell.ticks, 0.0F, 1.0F);
             drawn.add(new Drawn(shell.kind, shell.center.subtract(eye), shell.size(age), shell.strength * Mth.sqrt(left) * left, shell.color,
-                shell.kind == Kind.WET ? shell.ceiling - shell.center.y : Double.NaN));
+                shell.kind == Kind.WET ? shell.ceiling - shell.center.y : Double.NaN, shell.nearGround));
         }
         if (!drawn.isEmpty()) {
             particles.add(new State(drawn));

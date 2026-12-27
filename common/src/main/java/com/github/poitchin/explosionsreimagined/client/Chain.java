@@ -3,10 +3,9 @@ package com.github.poitchin.explosionsreimagined.client;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.function.ToIntFunction;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 
@@ -18,7 +17,9 @@ import org.jspecify.annotations.Nullable;
 final class Chain {
     /** The size, in an explosion's power, at which it becomes more than the sum of its blasts: 27 TNT, or one blast of power 12. */
     static final float BIG = 12.0F;
-    /** From here on a single blast takes on more and more of what a {@link #BIG} one does, so that isn't a sudden jump. */
+    /** However big it gets, it looks and sounds no bigger than this. */
+    static final float MAX_SIZE = 48.0F;
+    /** From here on the wave and the rumble of a single blast grow towards those of a {@link #BIG} one, so they don't jump there. */
     private static final float NEAR_BIG = 8.0F;
     private static final float SURGE_STEP = 1.5F;
     /** It is over after this long without a blast, in ticks. */
@@ -33,6 +34,8 @@ final class Chain {
     private static final int MAX_CHAINS = 4;
 
     private static final List<Chain> CHAINS = new ArrayList<>();
+    /** Stands in for the chain of a blast that isn't in any. Nothing is ever added to it. */
+    private static final Chain NONE = new Chain(Vec3.ZERO, BlastProfile.USUAL, Double.NaN);
 
     private final BlastProfile profile;
     private Vec3 center;
@@ -47,14 +50,19 @@ final class Chain {
     private double minZ;
     private double maxZ;
     private boolean silent = true;
+    /** The middle of those of its blasts that went off under open sky, or broke through to it, or null if none did. */
+    private @Nullable Vec3 openCenter;
+    private double openEnergy;
     private float nextSurge = BIG;
     private int quiet;
-    private MushroomCloud cloud;
-    private WaterColumn column;
+    private @Nullable MushroomCloud cloud;
+    private @Nullable WaterColumn column;
     /** The water it is going off in, if any: that of the first blast in it that had some. */
-    private Water water;
+    private @Nullable Water water;
     /** The ground under the first blast, captured before the crater opens underneath it. */
-    private Ground ground;
+    private @Nullable Ground ground;
+    /** The height of the land or water under the first blast, looked up over an area fit for something {@link #BIG}. */
+    private final double floor;
     /** Set while this chain's surge is on the current tick, so the triggering blast doesn't double up its effects. */
     private boolean surged;
     private boolean surgedAudio;
@@ -62,8 +70,9 @@ final class Chain {
     private boolean surgedWet;
     private boolean surgedBurstCloud;
 
-    private Chain(Vec3 center, BlastProfile profile) {
+    private Chain(Vec3 center, BlastProfile profile, double floor) {
         this.center = center;
+        this.floor = floor;
         this.profile = profile;
         this.minX = this.maxX = center.x;
         this.minY = this.maxY = center.y;
@@ -76,13 +85,18 @@ final class Chain {
         WaterColumn.clear();
     }
 
-    /** The power of one explosion with the energy of all so far. Energy goes by volume, as in {@link Boom#merge}. */
+    /** Goes by volume, as in {@link Boom#merge}. */
+    private static double energy(float radius) {
+        return Math.pow(radius, 3.0);
+    }
+
+    /** The power of one explosion with the energy of all so far. */
     float size() {
         return (float) Math.cbrt(this.energy);
     }
 
     private void add(Boom boom) {
-        double more = Math.pow(boom.radius(), 3.0);
+        double more = energy(boom.radius());
         this.energy += more;
         this.count++;
         this.maxRadius = Math.max(this.maxRadius, boom.radius());
@@ -94,6 +108,10 @@ final class Chain {
         this.maxZ = Math.max(this.maxZ, boom.center().z);
         this.center = this.center.lerp(boom.center(), more / this.energy);
         this.silent &= boom.silent();
+        if (boom.open()) {
+            this.openEnergy += more;
+            this.openCenter = this.openCenter == null ? boom.center() : this.openCenter.lerp(boom.center(), more / this.openEnergy);
+        }
         this.quiet = 0;
         if (boom.water() != null && (this.water == null || boom.water().under() > this.water.under())) {
             this.water = boom.water();
@@ -105,12 +123,12 @@ final class Chain {
 
     /** Whether a blast's water is deep enough to treat the chain as underwater rather than open-air. */
     static boolean isSubmerged(@Nullable Water water) {
-        return water != null && water.under() > 0.5F;
+        return isSubmerged(Water.wet(water));
     }
 
-    /** How high above a blast's centre solid blocks may sit and still count as open sky for a mushroom cloud. */
-    static double skyClearance(float size) {
-        return Math.max(8.0, Math.min(size * 0.75, 24.0));
+    /** As {@link #isSubmerged(Water)}, by how much of the blast is under water, 0..1. */
+    static boolean isSubmerged(float wet) {
+        return wet > 0.5F;
     }
 
     /**
@@ -144,15 +162,8 @@ final class Chain {
 
     /** Takes in the blasts of this tick, before they are merged. */
     static void feed(Minecraft minecraft, ClientLevel level, List<Boom> booms) {
-        for (Chain chain : CHAINS) {
-            chain.surged = false;
-            chain.surgedAudio = false;
-            chain.surgedOpen = false;
-            chain.surgedWet = false;
-            chain.surgedBurstCloud = false;
-        }
         for (Boom boom : booms) {
-            Chain chain = matchFor(boom);
+            Chain chain = nearest(boom.center(), boom.radius(), isSubmerged(boom.water()));
             if (chain == null) {
                 if (CHAINS.size() >= MAX_CHAINS) {
                     Chain oldest = quietest();
@@ -161,7 +172,9 @@ final class Chain {
                     }
                     CHAINS.remove(oldest);
                 }
-                chain = new Chain(boom.center(), boom.profile());
+                // The crater may be there by now, but wasn't yet when the blast itself looked, if less far down.
+                double floor = Math.max(boom.floor(), Ground.floor(level, boom.center(), Math.max(boom.radius(), BIG)));
+                chain = new Chain(boom.center(), boom.profile(), floor);
                 CHAINS.add(chain);
             }
             chain.add(boom);
@@ -173,15 +186,15 @@ final class Chain {
         }
     }
 
-    private static @Nullable Chain matchFor(Boom boom) {
-        boolean boomWet = isSubmerged(boom.water());
+    /** The nearest chain that a blast here of this power {@link #joins}. */
+    private static @Nullable Chain nearest(Vec3 center, float radius, boolean submerged) {
         Chain nearest = null;
         double best = Double.MAX_VALUE;
         for (Chain chain : CHAINS) {
-            if (!joins(chain.center, chain.size(), chain.quiet, isSubmerged(chain.water), boom.center(), boom.radius(), boomWet)) {
+            if (!joins(chain.center, chain.size(), chain.quiet, isSubmerged(chain.water), center, radius, submerged)) {
                 continue;
             }
-            double dist = chain.center.distanceToSqr(boom.center());
+            double dist = chain.center.distanceToSqr(center);
             if (nearest == null || dist < best || (dist == best && chain.quiet <= nearest.quiet)) {
                 nearest = chain;
                 best = dist;
@@ -200,18 +213,21 @@ final class Chain {
         return picked;
     }
 
-    static @Nullable Chain near(Vec3 center) {
-        Chain nearest = null;
-        double best = Double.MAX_VALUE;
-        for (Chain chain : CHAINS) {
-            double reach = REACH + chain.size();
-            double dist = chain.center.distanceToSqr(center);
-            if (dist < reach * reach && (nearest == null || dist < best || (dist == best && chain.quiet <= nearest.quiet))) {
-                nearest = chain;
-                best = dist;
+    /** The one longest without a blast, or the first of them: what makes way when there are too many. */
+    static <T> T quietest(List<T> things, ToIntFunction<T> quiet) {
+        T picked = things.getFirst();
+        for (T thing : things) {
+            if (quiet.applyAsInt(thing) > quiet.applyAsInt(picked)) {
+                picked = thing;
             }
         }
-        return nearest;
+        return picked;
+    }
+
+    /** The chain a blast here is part of. One that isn't in any, as there are too many, gets an empty one. */
+    static Chain at(Vec3 center, boolean submerged) {
+        Chain chain = nearest(center, 0.0F, submerged);
+        return chain == null ? NONE : chain;
     }
 
     /** How close a single blast of this power comes to a {@link #BIG} one, 0..1. */
@@ -219,54 +235,49 @@ final class Chain {
         return Math.clamp((radius - NEAR_BIG) / (BIG - NEAR_BIG), 0.0F, 1.0F);
     }
 
-    /** As {@link #nearBig(float)}, for a blast here: 0 in the middle of something big, which has its own flash, wave and rumble. */
-    static float nearBigAt(Vec3 center, float radius) {
-        return isBigAt(center) ? 0.0F : nearBig(radius);
+    /** As {@link #nearBig(float)}, for a blast in this chain: 0 in the middle of something big, which has its own flash, wave and rumble. */
+    float nearBigIn(float radius) {
+        return this.dwarfs(radius) ? 0.0F : nearBig(radius);
     }
 
-    /** Whether this is in the middle of something so big that one blast more or less hardly counts. */
-    static boolean isBigAt(Vec3 center) {
-        Chain chain = near(center);
-        return chain != null && chain.size() >= BIG;
+    /** Whether a blast of this power, which is in it, hardly counts next to the rest of it. */
+    boolean dwarfs(float radius) {
+        return dwarfs(this.size(), radius);
     }
 
-    /** Whether a chain here already surged on this tick (so its flash, shockwave and ground dust are out). */
-    static boolean surgedAt(Vec3 center) {
-        Chain chain = near(center);
-        return chain != null && chain.surged;
+    /** As {@link #dwarfs(float)}, for a chain of this size: whether it would be {@link #BIG} without the blast, too. */
+    static boolean dwarfs(float size, float radius) {
+        return energy(size) - energy(radius) >= energy(BIG);
     }
 
-    /** Whether a chain here already scheduled its surge audio on this tick. */
-    static boolean surgedAudioAt(Vec3 center) {
-        Chain chain = near(center);
-        return chain != null && chain.surgedAudio;
+    /** Whether it surged on this tick, so its flash, shockwave and ground dust are out. */
+    boolean surged() {
+        return this.surged;
     }
 
-    /** Whether a dry open-air surge already threw up its ground dust ring here on this tick. */
-    static boolean surgedOpenAt(Vec3 center) {
-        Chain chain = near(center);
-        return chain != null && chain.surgedOpen;
+    /** Whether the sound of its surge was scheduled on this tick. */
+    boolean surgedAudio() {
+        return this.surgedAudio;
     }
 
-    /** Whether a wet surge already scheduled the water surface effects here on this tick. */
-    static boolean surgedWetAt(Vec3 center) {
-        Chain chain = near(center);
-        return chain != null && chain.surgedWet;
+    /** Whether a surge in the open air threw up its ring of ground dust on this tick. */
+    boolean surgedOpen() {
+        return this.surgedOpen;
     }
 
-    /** Whether a mushroom cloud is already rising over this spot. */
-    static boolean hasCloudAt(Vec3 center) {
-        Chain chain = near(center);
-        return chain != null && chain.cloud != null;
+    /** Whether a surge under water scheduled the effects on its surface on this tick. */
+    boolean surgedWet() {
+        return this.surgedWet;
     }
 
-    /** Whether a mushroom cloud born on this tick already acts as the initial fireball for a blast of this size here. */
-    static boolean cloudOwnsFireballAt(Vec3 center, float radius) {
-        if (radius < BIG) {
-            return false;
-        }
-        Chain chain = near(center);
-        return chain != null && chain.surgedBurstCloud;
+    /** Whether a mushroom cloud is rising over it. */
+    boolean hasCloud() {
+        return this.cloud != null;
+    }
+
+    /** Whether its mushroom cloud was born on this tick and acts as the fireball of a blast of this power. */
+    boolean ownsFireball(float radius) {
+        return radius >= BIG && this.surgedBurstCloud;
     }
 
     static void tick() {
@@ -280,16 +291,20 @@ final class Chain {
             chain.age++;
             if (chain.cloud != null) {
                 chain.cloud.feed(chain.size(), chain.quiet);
-                if (chain.cloud.isSpent()) {
+                if (chain.cloud.isFinished()) {
                     // Blasts smoke for themselves again, and the next surge raises a new one.
                     chain.cloud = null;
                 }
             }
             if (chain.column != null) {
                 chain.column.feed(chain.size(), chain.quiet, chain.silent);
+                if (chain.column.isFinished()) {
+                    chain.column = null;
+                }
             }
             if (++chain.quiet > GAP && chain.nextSurge == BIG) {
                 chain.energy *= FADE;
+                chain.openEnergy *= FADE;
             }
             if (chain.quiet > QUIET) {
                 it.remove();
@@ -300,28 +315,28 @@ final class Chain {
     private void surge(Minecraft minecraft, ClientLevel level) {
         float size = this.size();
         this.nextSurge = size * SURGE_STEP;
-        // Ignore tree canopies (client block updates haven't cleared them yet on a single huge blast) and allow more
-        // headroom on larger blasts that punch straight through thin roofs or crater rims.
-        BlockPos pos = BlockPos.containing(this.center);
-        boolean open = level.hasChunkAt(pos)
-            && level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, pos.getX(), pos.getZ()) < this.center.y + skyClearance(size);
-        // Under water (where the heightmap never counts as open, as it takes in the water) it throws up water instead.
+        // Under water it throws up water instead of a cloud.
         Water water = isSubmerged(this.water) ? this.water : null;
+        // By now there may be a crater under it, or it has grown enough to reach ground that the first blast didn't.
+        double floor = Math.max(this.floor, Ground.floor(level, this.center, size));
+        // All at once may break a roof that each of them alone doesn't. Else the cloud belongs over those that were in the open.
+        Vec3 rising = water != null ? null : Openness.toSky(level, this.center, this.maxRadius, size) ? this.center : this.openCenter;
         this.surged = true;
-        this.surgedOpen = open && water == null;
+        this.surgedOpen = rising != null;
         this.surgedWet = water != null;
         // Sustained underwater chains raise a WaterColumn that keeps climbing while blasts continue;
         // single big underwater blasts use the scaled-up Surface spray plume directly for crisp ballistic water.
         if (water != null && this.count > 1 && !water.capped() && water.depth() < size * 1.5F && this.column == null && BoomConfig.get().mushroomClouds) {
             this.column = WaterColumn.rise(minecraft, level, this.center, water, size, this.silent, this.profile);
         }
-        BlastEffects.surge(minecraft, level, this.center, size, this.silent, this.profile, open, water, this.ground, this.column != null, this.count == 1);
+        BlastEffects.surge(minecraft, level, this.center, size, this.silent, this.profile, rising != null, water, this.ground, floor, this.column != null, this.count == 1);
         // Pass this.water rather than submerged-only water so waterline blasts keep their half-wet sound blend.
         this.surgedAudio = BoomAudio.surge(minecraft, this.center, size, this.silent, this.profile, this.water);
-        if (water == null && open && this.cloud == null && BoomConfig.get().mushroomClouds) {
+        if (rising != null && this.cloud == null && BoomConfig.get().mushroomClouds) {
             double span = Math.hypot(Math.hypot(this.maxX - this.minX, this.maxY - this.minY), this.maxZ - this.minZ);
-            boolean burst = isBurst(this.age, this.maxRadius, size, span);
-            this.cloud = MushroomCloud.rise(minecraft, level, this.center, size, this.profile, this.ground, burst);
+            // Off to the side of the rest, it can't be their fireball.
+            boolean burst = isBurst(this.age, this.maxRadius, size, span) && rising.closerThan(this.center, size * 0.5);
+            this.cloud = MushroomCloud.rise(minecraft, level, rising, size, this.profile, this.ground, Math.max(floor, Ground.floor(level, rising, size)), burst);
             this.surgedBurstCloud = this.cloud != null && burst;
         }
     }

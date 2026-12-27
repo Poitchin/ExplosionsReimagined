@@ -25,6 +25,7 @@ public final class BoomCommand {
         bool("flash", c -> c.flash, (c, v) -> c.flash = v),
         bool("shockwave", c -> c.shockwave, (c, v) -> c.shockwave = v),
         bool("mushroom_clouds", c -> c.mushroomClouds, (c, v) -> c.mushroomClouds = v),
+        bool("scorched_ground", c -> c.scorchedGround, (c, v) -> c.scorchedGround = v),
         multiplier("camera_shake", c -> c.cameraShake, (c, v) -> c.cameraShake = v),
         bool("delayed_sound", c -> c.delayedSound, (c, v) -> c.delayedSound = v)
     );

@@ -12,6 +12,7 @@ import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.network.protocol.game.ClientboundExplodePacket;
+import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 
@@ -107,7 +108,12 @@ public final class BlastClient {
     private static void start(Vec3 center, float radius, boolean silent, @Nullable Cause cause) {
         checkLevel(Minecraft.getInstance().level);
         boolean fromPayload = cause != null;
-        if (MATCHER.matchOrRemember(center, fromPayload, clock)) {
+        boolean known = MATCHER.matchOrRemember(center, fromPayload, clock);
+        // Now rather than with the rest at the end of the tick: by then the creeper has gone.
+        if (fromPayload ? cause.entity() == EntityTypes.CREEPER : !known) {
+            CreeperParts.launch(Minecraft.getInstance(), center, radius, cause);
+        }
+        if (known) {
             // If vanilla's packet arrived first in the same tick, upgrade its guessed profile with the server's cause.
             if (fromPayload) {
                 for (int i = PENDING.size() - 1; i >= 0; i--) {
@@ -122,9 +128,12 @@ public final class BlastClient {
         }
         // A few are enough to know the surroundings by when many go off together.
         boolean few = PENDING.size() < 16 && forLevel != null;
-        Cause known = fromPayload ? cause : few ? BlastProfiles.guess(forLevel, center) : Cause.UNKNOWN;
-        PENDING.add(new Boom(center, radius, silent, BlastProfiles.find(known), few ? Ground.under(forLevel, center, radius) : null,
-            few ? Openness.around(forLevel, center, radius) : null, few ? Water.at(forLevel, center, radius) : null));
+        Cause source = fromPayload ? cause : few ? BlastProfiles.guess(forLevel, center) : Cause.UNKNOWN;
+        // Each needs its own, as it decides which chain the blast is part of.
+        Water water = forLevel == null ? null : Water.at(forLevel, center, radius);
+        PENDING.add(new Boom(center, radius, silent, BlastProfiles.find(source), few ? Ground.under(forLevel, center, radius, water != null) : null,
+            Ground.floor(forLevel, center, radius), few ? Openness.around(forLevel, center, radius) : null, water,
+            Openness.toSky(forLevel, center, radius, radius)));
     }
 
     public static void tick(Minecraft minecraft) {
@@ -146,9 +155,10 @@ public final class BlastClient {
         MATCHER.expire(clock);
         if (!PENDING.isEmpty()) {
             Chain.feed(minecraft, minecraft.level, PENDING);
-            for (Boom boom : Boom.merge(PENDING)) {
+            for (Boom joined : Boom.merge(PENDING)) {
+                Boom boom = joined.grounded(minecraft.level);
                 BlastEffects.start(minecraft, minecraft.level, boom);
-                if (!Chain.surgedAudioAt(boom.center())) {
+                if (!boom.chain().surgedAudio()) {
                     BoomAudio.schedule(minecraft, boom);
                 }
             }
@@ -171,6 +181,7 @@ public final class BlastClient {
             Chain.clear();
             BlastEffects.clear();
             Debris.clear();
+            CreeperParts.clear();
             BoomAudio.clear();
             CameraShake.clear();
             if (level == null) {

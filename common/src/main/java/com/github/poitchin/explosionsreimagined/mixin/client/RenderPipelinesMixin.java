@@ -1,6 +1,7 @@
 package com.github.poitchin.explosionsreimagined.mixin.client;
 
 import com.github.poitchin.explosionsreimagined.client.Flash;
+import com.github.poitchin.explosionsreimagined.client.ScorchRenderer;
 import com.github.poitchin.explosionsreimagined.client.Shockwave;
 import com.llamalad7.mixinextras.injector.ModifyReturnValue;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
@@ -19,7 +20,8 @@ public abstract class RenderPipelinesMixin {
         List<RenderPipeline> all = new ArrayList<>(pipelines);
         all.add(Flash.PIPELINE);
         all.add(Shockwave.PIPELINE);
-        for (OitPipelineSet sorted : List.of(Flash.SORTED, Shockwave.SORTED)) {
+        all.addAll(List.of(ScorchRenderer.PIPELINE, ScorchRenderer.PACK_SOOT, ScorchRenderer.PACK_EMBERS, ScorchRenderer.PAINT_SOOT, ScorchRenderer.PAINT_EMBERS));
+        for (OitPipelineSet sorted : List.of(Flash.SORTED, Shockwave.SORTED, ScorchRenderer.SORTED)) {
             all.add(sorted.depthBoundsPipeline());
             all.add(sorted.transmittancePipeline());
             all.add(sorted.accumulatePipeline());

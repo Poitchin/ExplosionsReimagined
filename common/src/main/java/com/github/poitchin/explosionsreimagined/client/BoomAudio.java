@@ -25,7 +25,7 @@ import org.jspecify.annotations.Nullable;
  * until only a low rumble is left. Walls in between take off most of the crack.
  */
 public final class BoomAudio {
-    /** In blocks per second: slower than real sound, as distances in the game are shorter than they feel. As in LocalSkies. */
+    /** In blocks per second: slower than real sound, as distances in the game are shorter than they feel. */
     private static final double SPEED_OF_SOUND = 200.0;
     /**
      * In a run of blasts, the least ticks between two of each part. The game can play only so many sounds at once, and
@@ -61,12 +61,8 @@ public final class BoomAudio {
 
     /** How loud each part of a blast is, 0..1, and how far down the pitch has gone. */
     public record Mix(float crack, float body, float thump, float rumble, float pitch) {
-        /** @param heard 0 next to the blast, 1 as far as it can be heard */
-        public static Mix at(double heard, boolean muffled) {
-            return at(heard, muffled, 0.0F, false);
-        }
-
         /**
+         * @param heard  0 next to the blast, 1 as far as it can be heard
          * @param wet    how much of the blast was under water, 0..1
          * @param inWater whether the ear is under water
          */
@@ -131,21 +127,27 @@ public final class BoomAudio {
         if (distance > BlastServer.range(boom.radius()) || WAITING.size() >= MAX_WAITING) {
             return;
         }
+        await(minecraft, boom.center(), distance, boom.radius(), boom.silent(), boom.profile(), false, boom.water());
+    }
+
+    private static void await(Minecraft minecraft, Vec3 center, double distance, float radius, boolean silent, BlastProfile profile, boolean surge,
+        @Nullable Water water) {
         // Water carries it about four times as fast, to an ear in the water too.
-        float wet = Water.wet(boom.water());
-        boolean through = wet > 0.5F && minecraft.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER;
-        int delay = BoomConfig.get().delayedSound ? delayTicks(through ? distance / 4.0 : distance) : 0;
-        WAITING.add(new Waiting(boom.center(), boom.radius(), boom.silent(), boom.profile(), false, clock + delay, wet));
+        float wet = Water.wet(water);
+        boolean through = Chain.isSubmerged(wet) && minecraft.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER;
+        WAITING.add(new Waiting(center, radius, silent, profile, surge, clock + delay(through ? distance / 4.0 : distance), wet));
+    }
+
+    /** As {@link #delayTicks}, or 0 if sounds aren't to be late. */
+    private static int delay(double distance) {
+        return BoomConfig.get().delayedSound ? delayTicks(distance) : 0;
     }
 
     /** A chain of explosions has grown to this size: heard over the blasts it is made of. */
     static boolean surge(Minecraft minecraft, Vec3 center, float size, boolean silent, BlastProfile profile, @Nullable Water water) {
         double distance = minecraft.gameRenderer.mainCamera().position().distanceTo(center);
         if (distance <= BlastServer.range(size)) {
-            float wet = Water.wet(water);
-            boolean through = wet > 0.5F && minecraft.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER;
-            int delay = BoomConfig.get().delayedSound ? delayTicks(through ? distance / 4.0 : distance) : 0;
-            WAITING.add(new Waiting(center, size, silent, profile, true, clock + delay, wet));
+            await(minecraft, center, distance, size, silent, profile, true, water);
             return true;
         }
         return false;
@@ -165,13 +167,13 @@ public final class BoomAudio {
             return;
         }
         double distance = minecraft.gameRenderer.mainCamera().position().distanceTo(at);
-        float near = (float) Math.clamp(1.0 - distance / (40.0 + radius * 10.0), 0.0, 1.0);
+        float near = splashNear(distance, radius);
         if (near <= 0.0F) {
             return;
         }
         lastSplash = clock;
-        int when = clock + after + (BoomConfig.get().delayedSound ? delayTicks(distance) : 0);
-        float pitch = (float) Math.clamp(Math.pow(4.0 / radius, 0.25), 0.7, 1.3);
+        int when = clock + after + delay(distance);
+        float pitch = splashPitch(radius);
         float volume = Math.min(power * 1.4F, 1.0F) * near;
         LATER.add(new Later(SPLASH, at, volume, pitch, when, true));
         if (sprayAfter > 0) {
@@ -188,14 +190,21 @@ public final class BoomAudio {
             return;
         }
         double distance = minecraft.gameRenderer.mainCamera().position().distanceTo(at);
-        float near = (float) Math.clamp(1.0 - distance / (40.0 + radius * 10.0), 0.0, 1.0);
+        float near = splashNear(distance, radius);
         if (near <= 0.0F) {
             return;
         }
-        int when = clock + (BoomConfig.get().delayedSound ? delayTicks(distance) : 0);
-        float pitch = (float) Math.clamp(Math.pow(4.0 / radius, 0.25), 0.7, 1.3);
         float volume = Math.min(power * 1.4F, 1.0F) * near * 0.8F;
-        LATER.add(new Later(SPRAY, at, volume, pitch, when, true));
+        LATER.add(new Later(SPRAY, at, volume, splashPitch(radius), clock + delay(distance), true));
+    }
+
+    /** How much of the water's sound is left at this distance, 0..1. */
+    private static float splashNear(double distance, float radius) {
+        return (float) Math.clamp(1.0 - distance / (40.0 + radius * 10.0), 0.0, 1.0);
+    }
+
+    private static float splashPitch(float radius) {
+        return (float) Math.clamp(Math.pow(4.0 / radius, 0.25), 0.7, 1.3);
     }
 
     static void tick(Minecraft minecraft) {
@@ -235,7 +244,8 @@ public final class BoomAudio {
     private static void arrive(Minecraft minecraft, Vec3 ear, Waiting blast) {
         double distance = ear.distanceTo(blast.center);
         // In a chain the surges do the shaking, or it would be at its hardest from start to end.
-        float share = !blast.surge && Chain.isBigAt(blast.center) ? 0.45F : 1.0F;
+        Chain chain = Chain.at(blast.center, Chain.isSubmerged(blast.wet));
+        float share = !blast.surge && chain.dwarfs(blast.radius) ? 0.45F : 1.0F;
         boolean inWater = minecraft.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER;
         CameraShake.jolt(Math.min(CameraShake.strength(blast.radius, distance / waterReach(blast.wet, inWater)) * blast.profile.shake() * share
             * waterShake(blast.wet, inWater), 1.0F), blast.radius);
@@ -283,9 +293,9 @@ public final class BoomAudio {
         }
         float rumble = mix.rumble * sound.rumble();
         // Fades in on the way up to a huge blast, rather than starting there.
-        float near = blast.surge ? 1.0F : Chain.nearBigAt(blast.center, blast.radius);
+        float near = blast.surge ? 1.0F : chain.nearBigIn(blast.radius);
         if (near > 0.0F) {
-            float big = Math.clamp((blast.radius - Chain.BIG) / 36.0F, 0.0F, 1.0F);
+            float big = Math.clamp((blast.radius - Chain.BIG) / (Chain.MAX_SIZE - Chain.BIG), 0.0F, 1.0F);
             float wetRumble = inWater ? 0.5F : Mth.lerp(blast.wet, 1.0F, 0.7F);
             float nearFade = (float) Math.pow(1.0 - Math.clamp(heard, 0.0, 1.0), 1.25);
             // Huge blasts carry deep rolling thunder even up close, plus a trailing rumble echo that grows with power.

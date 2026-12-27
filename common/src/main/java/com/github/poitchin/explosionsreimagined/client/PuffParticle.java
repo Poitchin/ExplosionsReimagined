@@ -7,6 +7,8 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.particles.ParticleLimit;
 import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.util.Mth;
+import net.minecraft.world.phys.Vec3;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A billow of burning gas, smoke or dust. It may start as fire, glowing, and cools into smoke with the same outline;
@@ -30,16 +32,20 @@ class PuffParticle extends SingleQuadParticle {
     private final float startSize;
     private final float endSize;
     private final float growth;
-    private final float smokeRed;
-    private final float smokeGreen;
-    private final float smokeBlue;
+    /** Its own shade of the smoke's colour, so that no two look quite alike. */
+    private final float shade;
+    private float smokeRed;
+    private float smokeGreen;
+    private float smokeBlue;
     private final double drag;
     private final double lift;
     private final float spin;
     private double rise;
     private double spreadX;
     private double spreadZ;
+    private @Nullable Roll ring;
     private Solids.Medium medium = Solids.Medium.AIR;
+    private int lastSpriteKey = Integer.MIN_VALUE;
 
     /**
      * @param flames    what its fire looks like
@@ -65,10 +71,8 @@ class PuffParticle extends SingleQuadParticle {
         this.growth = growth;
         this.drag = drag;
         this.lift = lift;
-        float shade = 0.88F + this.random.nextFloat() * 0.24F;
-        this.smokeRed = Math.min((smoke >> 16 & 0xFF) / 255.0F * shade, 1.0F);
-        this.smokeGreen = Math.min((smoke >> 8 & 0xFF) / 255.0F * shade, 1.0F);
-        this.smokeBlue = Math.min((smoke & 0xFF) / 255.0F * shade, 1.0F);
+        this.shade = 0.88F + this.random.nextFloat() * 0.24F;
+        this.smoke(smoke);
         // The sprites are lit from above, so they lean rather than spin.
         this.roll = (this.random.nextFloat() - 0.5F) * 0.7F;
         this.oRoll = this.roll;
@@ -101,6 +105,12 @@ class PuffParticle extends SingleQuadParticle {
     PuffParticle spreading(double x, double z) {
         this.spreadX = x;
         this.spreadZ = z;
+        return this;
+    }
+
+    /** Lets the puff turn with the rest of its fireball. Null for one that doesn't roll. */
+    PuffParticle rolling(@Nullable Roll ring) {
+        this.ring = ring;
         return this;
     }
 
@@ -138,51 +148,121 @@ class PuffParticle extends SingleQuadParticle {
         this.look();
     }
 
+    /** Where the air round it takes it in this tick, on top of its own speed. */
+    protected Vec3 carried(double x, double y, double z) {
+        return this.ring == null ? Vec3.ZERO : this.ring.carry(x, y, z, this.age);
+    }
+
     /** Moves one axis at a time, so smoke spreads along a ceiling or wall instead of sticking to it. */
     protected void drift() {
         double nx = this.x;
         double ny = this.y;
         double nz = this.z;
+        Vec3 carried = this.carried(nx, ny, nz);
+        double mx = this.xd + carried.x;
+        double my = this.yd + carried.y;
+        double mz = this.zd + carried.z;
         // What starts inside a block (the crater may not have opened on this client yet), or in the other medium, passes freely.
         boolean free = Solids.blocks(this.level, nx, ny, nz, this.medium);
-        if (free || !Solids.blocks(this.level, nx + this.xd, ny, nz, this.medium)) {
-            nx += this.xd;
+        if (free || !Solids.blocks(this.level, nx + mx, ny, nz, this.medium)) {
+            nx += mx;
         } else {
             this.xd *= -0.2;
         }
-        if (free || !Solids.blocks(this.level, nx, ny + this.yd, nz, this.medium)) {
-            ny += this.yd;
+        if (free || !Solids.blocks(this.level, nx, ny + my, nz, this.medium)) {
+            ny += my;
         } else {
             // What can't go up or down goes sideways.
-            double push = Math.abs(this.yd) * 0.6;
+            double push = Math.abs(my) * 0.6;
             double angle = this.random.nextDouble() * Math.PI * 2.0;
             this.xd += Math.cos(angle) * push;
             this.zd += Math.sin(angle) * push;
             this.yd = 0.0;
         }
-        if (free || !Solids.blocks(this.level, nx, ny, nz + this.zd, this.medium)) {
-            nz += this.zd;
+        if (free || !Solids.blocks(this.level, nx, ny, nz + mz, this.medium)) {
+            nz += mz;
         } else {
             this.zd *= -0.2;
         }
         this.setPos(nx, ny, nz);
     }
 
+    /** Gives its smoke this colour, 0xRRGGBB. It shows from the next {@link #look} on. */
+    protected final void smoke(int color) {
+        this.smokeRed = Math.min((color >> 16 & 0xFF) / 255.0F * this.shade, 1.0F);
+        this.smokeGreen = Math.min((color >> 8 & 0xFF) / 255.0F * this.shade, 1.0F);
+        this.smokeBlue = Math.min((color & 0xFF) / 255.0F * this.shade, 1.0F);
+    }
+
     /** The sprite and colour for its age. */
-    private void look() {
-        if (this.age < this.fireTicks) {
-            this.setSprite(Sprites.fire(this.flames, this.variant, this.age * Sprites.FRAMES / this.fireTicks));
+    protected final void look() {
+        if (this.burns()) {
+            int frame = Math.clamp(this.age * Sprites.FRAMES / this.fireTicks, 0, Sprites.FRAMES - 1);
+            int key = ~frame;
+            if (key != this.lastSpriteKey) {
+                this.lastSpriteKey = key;
+                this.setSprite(Sprites.fire(this.flames, this.variant, frame));
+            }
             this.setColor(1.0F, 1.0F, 1.0F);
             return;
         }
         float worn = (float) (this.age - this.fireTicks) / Math.max(this.lifetime - this.fireTicks, 1);
-        this.setSprite(this.sprite(this.variant, (int) ((worn - WHOLE) / (1.0F - WHOLE) * Sprites.FRAMES)));
+        int frame = this.smokeFrame(worn);
+        if (frame != this.lastSpriteKey) {
+            this.lastSpriteKey = frame;
+            this.setSprite(this.sprite(this.variant, frame));
+        }
+        float shade = this.shadeScale();
+        float lift = fadeLift(worn);
+        float baseR = Math.min(this.smokeRed * shade, 1.0F);
+        float baseG = Math.min(this.smokeGreen * shade, 1.0F);
+        float baseB = Math.min(this.smokeBlue * shade, 1.0F);
+        float r = Mth.lerp(lift, baseR, Math.max(baseR, 0.72F));
+        float g = Mth.lerp(lift, baseG, Math.max(baseG, 0.72F));
+        float b = Mth.lerp(lift, baseB, Math.max(baseB, 0.72F));
         float glow = this.glow(0.0F);
-        this.setColor(
-            Mth.lerp(glow, this.smokeRed, (this.flames.glow() >> 16 & 0xFF) / 255.0F),
-            Mth.lerp(glow, this.smokeGreen, (this.flames.glow() >> 8 & 0xFF) / 255.0F),
-            Mth.lerp(glow, this.smokeBlue, (this.flames.glow() & 0xFF) / 255.0F)
-        );
+        if (glow > 0.0F) {
+            // Brief bright ember boost on the first ticks after fireTicks so the handoff to smoke feels seamless.
+            float hot = 1.0F + 0.55F * glow * glow;
+            r = Mth.lerp(glow, r, Math.min((this.flames.glow() >> 16 & 0xFF) / 255.0F * hot, 1.0F));
+            g = Mth.lerp(glow, g, Math.min((this.flames.glow() >> 8 & 0xFF) / 255.0F * hot, 1.0F));
+            b = Mth.lerp(glow, b, Math.min((this.flames.glow() & 0xFF) / 255.0F * hot, 1.0F));
+        }
+        this.setColor(r, g, b);
+    }
+
+    /** Clears the cached frame key so a subclass can re-select its sprite after finishing setup. */
+    protected final void resetSprite() {
+        this.lastSpriteKey = Integer.MIN_VALUE;
+        this.look();
+    }
+
+    /** Which smoke sprite frame to show for {@code worn} in 0..1. */
+    protected int smokeFrame(float worn) {
+        return Math.clamp((int) ((worn - WHOLE) / (1.0F - WHOLE) * Sprites.FRAMES), 0, Sprites.FRAMES - 1);
+    }
+
+    /** Whether it is where it can burn, for as long as it has fire. */
+    protected boolean alight() {
+        return true;
+    }
+
+    private boolean burns() {
+        return this.age < this.fireTicks && this.alight();
+    }
+
+    /** Extra brightness modulation for smoke (used by mushroom cloud caps for top/underside shading). */
+    protected float shadeScale() {
+        return 1.0F;
+    }
+
+    /** How much dark smoke lightens toward airy grey as it thins out over the end of its life, 0..0.42. */
+    static float fadeLift(float worn) {
+        if (worn <= WHOLE) {
+            return 0.0F;
+        }
+        float t = Math.clamp((worn - WHOLE) / (1.0F - WHOLE), 0.0F, 1.0F);
+        return 0.42F * t * t;
     }
 
     /** Which sprite to show once it isn't burning. */
@@ -192,21 +272,27 @@ class PuffParticle extends SingleQuadParticle {
 
     /** How much light it still has from the fire it was, 0..1. */
     private float glow(float partialTick) {
-        if (this.fireTicks == 0) {
+        if (this.fireTicks == 0 || !this.alight()) {
             return 0.0F;
         }
         return Math.clamp(1.0F - (this.age + partialTick - this.fireTicks) / AFTERGLOW, 0.0F, 1.0F);
     }
 
+    /** Gentle size taper over the last 20% of life so final wisps vanish smoothly. */
+    protected final float endTaper(float partialTick) {
+        float left = Math.clamp((this.lifetime - this.age - partialTick) / Math.max(this.lifetime * 0.2F, 4.0F), 0.0F, 1.0F);
+        return 0.74F + 0.26F * left;
+    }
+
     @Override
     public float getQuadSize(float partialTick) {
         float grown = 1.0F - (float) Math.exp(-this.growth * (this.age + partialTick));
-        return Mth.lerp(grown, this.startSize, this.endSize);
+        return Mth.lerp(grown, this.startSize, this.endSize) * this.endTaper(partialTick);
     }
 
     @Override
     protected int getLightCoords(float partialTick) {
-        if (this.age < this.fireTicks) {
+        if (this.burns()) {
             return FULL_BRIGHT;
         }
         int light = super.getLightCoords(partialTick);

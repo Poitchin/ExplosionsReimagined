@@ -1,5 +1,6 @@
 package com.github.poitchin.explosionsreimagined.client;
 
+import com.github.poitchin.explosionsreimagined.BlastServer;
 import com.github.poitchin.explosionsreimagined.network.BlastPayload;
 import com.mojang.blaze3d.vertex.PoseStack;
 import java.util.ArrayList;
@@ -32,20 +33,28 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
+import org.joml.Vector3f;
+import org.jspecify.annotations.Nullable;
 
 /**
- * Pieces of the blocks a blast broke, thrown out tumbling: they bounce, come to rest and shrink away. Only on this
+ * Pieces of the blocks a blast broke (and of creepers, {@link CreeperParts}), thrown out tumbling: they bounce, come to rest and shrink away. Only on this
  * client and only to look at: nothing collides with them, and the real drops are vanilla's.
  */
 public final class Debris {
     private static final int MAX_PIECES = 360;
+    private static final int MAX_OTHERS = 120;
     private static final double GRAVITY = 0.055;
     private static final int SHRINK_TICKS = 12;
     private static final BlockDisplayContext CONTEXT = BlockDisplayContext.create();
 
-    private static final class Piece {
-        final BlockModelRenderState model;
-        final float size;
+    /** Draws one piece, about the origin and at full size. */
+    interface Look {
+        void submit(PoseStack pose, SubmitNodeCollector collector, int light);
+    }
+
+    static final class Piece {
+        final Look look;
+        final float scale;
         final int lifetime;
         final float axisX;
         final float axisY;
@@ -67,10 +76,17 @@ public final class Debris {
         int age;
         boolean resting;
         boolean wet;
+        /** How far its surface is from its middle, roughly. */
+        final double half;
+        /** How it is turned before it tumbles. */
+        Quaternionf base = new Quaternionf();
+        /** Half its size each way, for one that isn't a cube. */
+        private @Nullable Vector3f sides;
 
-        Piece(BlockModelRenderState model, float size, int lifetime, RandomSource random, int dustTicks, int dust) {
-            this.model = model;
-            this.size = size;
+        Piece(Look look, float scale, double half, int lifetime, RandomSource random, int dustTicks, int dust) {
+            this.look = look;
+            this.scale = scale;
+            this.half = half;
             this.lifetime = lifetime;
             float ax = random.nextFloat() - 0.5F;
             float ay = random.nextFloat() - 0.5F;
@@ -85,6 +101,35 @@ public final class Debris {
             this.dustTicks = dustTicks;
             this.dust = dust;
         }
+
+        void moveTo(double x, double y, double z) {
+            this.x = this.xo = x;
+            this.y = this.yo = y;
+            this.z = this.zo = z;
+        }
+
+        /** Starts it turned like this instead of at random. */
+        void standAs(Quaternionf rotation, Vector3f sides) {
+            this.base = rotation;
+            this.sides = sides;
+            this.angle = 0.0F;
+            this.oAngle = 0.0F;
+        }
+
+        Quaternionf rotation(float partialTick) {
+            return new Quaternionf().rotationAxis(Mth.lerp(partialTick, this.oAngle, this.angle), this.axisX, this.axisY, this.axisZ).mul(this.base);
+        }
+
+        /** How far it reaches up and down as it is turned now, so that a long piece neither hovers nor sinks in where it lands. */
+        double halfHeight() {
+            return this.sides == null ? this.half : Debris.halfHeight(this.rotation(1.0F), this.sides);
+        }
+    }
+
+    /** That of an ellipsoid with these half sizes: for a cube it is half its size however it is turned, as for pieces of blocks. */
+    static double halfHeight(Quaternionf rotation, Vector3f sides) {
+        Vector3f up = rotation.transformInverse(new Vector3f(0.0F, 1.0F, 0.0F));
+        return up.mul(sides).length();
     }
 
     private static final List<Piece> PIECES = new ArrayList<>();
@@ -96,21 +141,23 @@ public final class Debris {
         PIECES.clear();
     }
 
+    /** Adds a piece of something other than a block. There is a little room kept for those when blocks have filled the rest. */
+    static void add(Piece piece) {
+        if (PIECES.size() < MAX_PIECES + MAX_OTHERS) {
+            PIECES.add(piece);
+        }
+    }
+
     /** How many pieces to throw for one broken block, given the combined debris and particle scale (0..2.5). */
     static int piecesForBlock(RandomSource random, float amount) {
-        if (amount <= 0.0F) {
-            return 0;
-        }
-        float expected = 2.0F * amount;
-        int whole = (int) expected;
-        return whole + (random.nextFloat() < expected - whole ? 1 : 0);
+        return BlastEffects.count(random, 2.0F * amount);
     }
 
     /** Throws pieces of the blocks the server says broke. */
     static void launch(Minecraft minecraft, BlastPayload payload) {
         ClientLevel level = minecraft.level;
         Vec3 center = payload.center();
-        double range = Math.min(64.0 + payload.radius() * 8.0, 256.0);
+        double range = BlastServer.debrisRange(payload.radius());
         if (level == null || payload.positions().length == 0 || PIECES.size() >= MAX_PIECES
             || minecraft.gameRenderer.mainCamera().position().distanceToSqr(center) > range * range) {
             return;
@@ -158,16 +205,15 @@ public final class Debris {
         float chunkBoost = radius <= 8.0F ? 1.0F : Math.min(1.0F + (radius - 8.0F) * 0.02F, 1.6F);
         float size = (lump ? 0.28F + random.nextFloat() * 0.24F : 0.12F + random.nextFloat() * 0.14F) * chunkBoost;
         boolean trailing = lump && random.nextInt(radius >= Chain.BIG ? 2 : 3) == 0;
-        int dust = trailing ? BlastEffects.mix(state.getMapColor(level, pos).col, 0x8A7460, 0.7F) : 0;
+        int dust = trailing ? BlastEffects.mix(Ground.dust(level, pos, state), 0x8A7460, 0.7F) : 0;
         int dustTicks = trailing ? (radius <= 8.0F ? 10 : Math.min(10 + (int) ((radius - 8.0F) * 0.5F), 20)) : 0;
         int life = 50 + (radius > 8.0F ? Math.min((int) ((radius - 8.0F) * 1.2F), 25) : 0) + random.nextInt(60);
-        Piece piece = new Piece(model, size, life, random, dustTicks, dust);
-        piece.x = pos.getX() + 0.25 + random.nextDouble() * 0.5;
-        piece.y = pos.getY() + 0.25 + random.nextDouble() * 0.5;
-        piece.z = pos.getZ() + 0.25 + random.nextDouble() * 0.5;
-        piece.xo = piece.x;
-        piece.yo = piece.y;
-        piece.zo = piece.z;
+        Look look = (pose, collector, light) -> {
+            pose.translate(-0.5F, -0.5F, -0.5F);
+            model.submit(pose, collector, light, OverlayTexture.NO_OVERLAY, 0);
+        };
+        Piece piece = new Piece(look, size, size * 0.5, life, random, dustTicks, dust);
+        piece.moveTo(pos.getX() + 0.25 + random.nextDouble() * 0.5, pos.getY() + 0.25 + random.nextDouble() * 0.5, pos.getZ() + 0.25 + random.nextDouble() * 0.5);
 
         Vec3 way = new Vec3(piece.x - center.x, piece.y - center.y, piece.z - center.z);
         double near = Math.clamp(1.0 - way.length() / (radius * 1.6), 0.25, 1.0);
@@ -194,7 +240,7 @@ public final class Debris {
             }
             if (piece.resting) {
                 // Until the ground under it goes (more TNT, or someone digs).
-                piece.resting = Solids.at(level, piece.x, piece.y - piece.size * 0.5 - 0.1, piece.z);
+                piece.resting = Solids.at(level, piece.x, piece.y - piece.halfHeight() - 0.1, piece.z);
                 continue;
             }
             move(level, piece);
@@ -225,7 +271,7 @@ public final class Debris {
         } else {
             piece.yd -= GRAVITY;
         }
-        double half = piece.size * 0.5;
+        double half = piece.half;
         // Pieces start inside the blocks they come from, which may not have gone on this client yet.
         if (Solids.at(level, piece.x, piece.y, piece.z)) {
             if (piece.age > 8) {
@@ -248,11 +294,12 @@ public final class Debris {
         } else {
             piece.z += piece.zd;
         }
-        double foot = piece.y + piece.yd + Math.signum(piece.yd) * half;
+        double halfHeight = piece.halfHeight();
+        double foot = piece.y + piece.yd + Math.signum(piece.yd) * halfHeight;
         if (Solids.at(level, piece.x, foot, piece.z)) {
             if (piece.yd < 0.0) {
                 // Set it down on the surface rather than leave it hanging where the step began.
-                for (int i = 0; i < 12 && !Solids.at(level, piece.x, piece.y - half - 0.05, piece.z); i++) {
+                for (int i = 0; i < 12 && !Solids.at(level, piece.x, piece.y - halfHeight - 0.05, piece.z); i++) {
                     piece.y -= 0.05;
                 }
             }
@@ -266,6 +313,7 @@ public final class Debris {
                 piece.xd = 0.0;
                 piece.yd = 0.0;
                 piece.zd = 0.0;
+                return;
             }
         } else {
             piece.y += piece.yd;
@@ -279,7 +327,7 @@ public final class Debris {
     /** A piece hitting the water. */
     private static void splash(ClientLevel level, Piece piece) {
         RandomSource random = level.getRandom();
-        for (int i = 0; i < 3 + (int) (piece.size * 8.0F); i++) {
+        for (int i = 0; i < 3 + (int) (piece.half * 16.0); i++) {
             Particle drop = Minecraft.getInstance().particleEngine.createParticle(ParticleTypes.SPLASH, piece.x, piece.y + 0.3, piece.z, 0.0, 0.0, 0.0);
             if (drop != null) {
                 drop.setParticleSpeed((random.nextDouble() - 0.5) * 0.2, 0.15 + random.nextDouble() * 0.2, (random.nextDouble() - 0.5) * 0.2);
@@ -288,7 +336,7 @@ public final class Debris {
     }
 
     /** What to draw of one piece this frame, relative to the camera. */
-    private record Drawn(BlockModelRenderState model, float x, float y, float z, float size, Quaternionf rotation, int light) {
+    private record Drawn(Look look, float x, float y, float z, float scale, Quaternionf rotation, int light) {
     }
 
     private record State(List<Drawn> pieces) implements ParticleGroupRenderState {
@@ -299,9 +347,8 @@ public final class Debris {
                 pose.pushPose();
                 pose.translate(piece.x, piece.y, piece.z);
                 pose.rotate(piece.rotation);
-                pose.scale(piece.size, piece.size, piece.size);
-                pose.translate(-0.5F, -0.5F, -0.5F);
-                piece.model.submit(pose, collector, piece.light, OverlayTexture.NO_OVERLAY, 0);
+                pose.scale(piece.scale, piece.scale, piece.scale);
+                piece.look.submit(pose, collector, piece.light);
                 pose.popPose();
             }
         }
@@ -328,8 +375,7 @@ public final class Debris {
                 continue;
             }
             pos.set(x, y + 0.3, z);
-            Quaternionf rotation = new Quaternionf().rotationAxis(Mth.lerp(partialTick, piece.oAngle, piece.angle), piece.axisX, piece.axisY, piece.axisZ);
-            drawn.add(new Drawn(piece.model, (float) (x - eye.x), (float) (y - eye.y), (float) (z - eye.z), piece.size * shrink, rotation,
+            drawn.add(new Drawn(piece.look, (float) (x - eye.x), (float) (y - eye.y), (float) (z - eye.z), piece.scale * shrink, piece.rotation(partialTick),
                 LightCoordsUtil.getLightCoords(level, pos)));
         }
         if (!drawn.isEmpty()) {

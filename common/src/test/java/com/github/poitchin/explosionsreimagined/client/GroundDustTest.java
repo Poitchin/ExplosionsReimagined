@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -30,6 +31,25 @@ class GroundDustTest {
         assertEquals(reach, last, 1.0E-5F);
         // Huge chain surges cap their scan reach so they stay bounded.
         assertEquals(120.0F, GroundDust.reach(50.0F, 1.5F), 1.0E-5F);
+    }
+
+    @Test
+    void aSurgeTakesAPlaceOnlyIfItRaisesDust() {
+        GroundDust.clear();
+        Boom grounded = new Boom(new Vec3(0.0, 64.0, 0.0), 4.0F, false, BlastProfile.USUAL, new Ground(63.0, 0x8A7460), 63.0, null, null);
+        Boom airborne = new Boom(new Vec3(0.0, 90.0, 0.0), 14.0F, false, BlastProfile.USUAL, new Ground(63.0, 0x8A7460), 63.0, null, null);
+        for (int i = 0; i < 6; i++) {
+            GroundDust.add(grounded, 1.0F);
+        }
+        int full = GroundDust.count();
+        GroundDust.surge(airborne, 1.0F);
+        int after = GroundDust.count();
+        GroundDust.surge(grounded, 1.0F);
+        int last = GroundDust.count();
+        GroundDust.clear();
+        assertEquals(4, full);
+        assertEquals(full, after);
+        assertEquals(full, last);
     }
 
     @Test
@@ -78,5 +98,12 @@ class GroundDustTest {
         int redSand = GroundDust.dustColor(0xD87F33, false, false);
         // Red sand keeps its warm orange-red character.
         assertTrue((redSand >> 16 & 0xFF) > (redSand & 0xFF) + 60);
+    }
+
+    @Test
+    void subTickPreAdvanceInterpolatesContinuouslyAcrossSweepBand() {
+        assertEquals(1.0F, GroundDust.subTick(20.0, 20.0F, 26.0F), 1.0E-6F);
+        assertEquals(0.5F, GroundDust.subTick(23.0, 20.0F, 26.0F), 1.0E-6F);
+        assertEquals(0.0F, GroundDust.subTick(26.0, 20.0F, 26.0F), 1.0E-6F);
     }
 }

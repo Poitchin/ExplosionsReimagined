@@ -3,6 +3,7 @@ package com.github.poitchin.explosionsreimagined.gametest;
 import com.github.poitchin.explosionsreimagined.ExplosionsReimagined;
 import com.github.poitchin.explosionsreimagined.blast.BlastRules;
 import com.github.poitchin.explosionsreimagined.blast.Cause;
+import com.github.poitchin.explosionsreimagined.blast.HotGround;
 import com.github.poitchin.explosionsreimagined.network.BlastNetwork;
 import com.github.poitchin.explosionsreimagined.network.BlastPayload;
 import com.mojang.authlib.GameProfile;
@@ -35,6 +36,8 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
@@ -87,6 +90,7 @@ public class BalanceTests {
         TESTS.put("clients_hear_what_exploded", BalanceTests::causes);
         TESTS.put("underwater_as_in_vanilla", BalanceTests::underwater);
         TESTS.put("waterline_as_in_vanilla", BalanceTests::waterline);
+        TESTS.put("craters_burn_only_when_asked", BalanceTests::hotCraters);
     }
 
     public BalanceTests(IEventBus modBus) {
@@ -190,6 +194,7 @@ public class BalanceTests {
             this.set(BlastRules.SHATTER_GLASS, false);
             this.set(BlastRules.STRIP_LEAVES, false);
             this.set(BlastRules.RUBBLE, false);
+            this.set(BlastRules.HOT_CRATERS, false);
             this.set(GameRules.MOB_GRIEFING, true);
         }
     }
@@ -262,7 +267,7 @@ public class BalanceTests {
 
     private static void chestsAndTnt(GameTestHelper helper) {
         Site site = new Site(helper, 1);
-        // A chest in every third block of the surface: which of them break must not change, shape or no shape.
+        // A chest in every fifth block of the surface: which of them break must not change, shape or no shape.
         Function<BlockPos, BlockState> ground = p -> (p.getY() >= 0 ? Blocks.AIR
             : p.getY() == -1 && Math.floorMod(p.getX() + p.getZ() * 2, 5) == 0 ? Blocks.CHEST : Blocks.DIRT).defaultBlockState();
         Cost vanilla = site.cost(ground, 4.0F, 7L, false);
@@ -497,6 +502,68 @@ public class BalanceTests {
         check(helper, before == site.count(), "An explosion that was called off broke something");
         site.finish();
         helper.succeed();
+    }
+
+    private static void hotCraters(GameTestHelper helper) {
+        Site site = new Site(helper, 9);
+        check(helper, burnt(site, 0, 400, false, golem -> { }) == 0, "burnt with the rule off");
+        int all = burnt(site, 0, 400, true, golem -> { });
+        // Every 10 ticks at the most. The floor of a TNT crater glows for some 5 seconds, and burns a little shorter.
+        check(helper, all >= 4 && all <= 12, "burnt " + all + " times in all");
+        check(helper, burnt(site, 0, 100, true, golem -> golem.setShiftKeyDown(true)) == 0, "burnt while sneaking");
+        check(helper, burnt(site, 0, 100, true, golem -> golem.addEffect(new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 999))) == 0, "burnt though fire resistant");
+        check(helper, burnt(site, 0, 100, true, golem -> golem.setOnGround(false)) == 0, "burnt in the air");
+        check(helper, burnt(site, 9, 100, true, golem -> { }) == 0, "burnt outside the crater");
+        check(helper, burnt(site, 0, 100, true, golem -> {
+            tick(site.level, 60);
+            site.level.setBlockAndUpdate(golem.blockPosition(), Blocks.COBBLESTONE.defaultBlockState());
+            golem.setPos(golem.getX(), golem.getY() + 1.0, golem.getZ());
+        }) == 0, "burnt on a block put down later");
+        check(helper, burnt(site, 0, 100, true, golem -> {
+            tick(site.level, 60);
+            BlockPos at = golem.blockPosition();
+            site.level.setBlockAndUpdate(at, Blocks.WATER.defaultBlockState());
+            tick(site.level, 20);
+            site.level.setBlockAndUpdate(at, Blocks.AIR.defaultBlockState());
+        }) == 0, "burnt though water had cooled it");
+        site.finish();
+        HotGround.tick(site.level);
+        helper.succeed();
+    }
+
+    private static void tick(ServerLevel level, int ticks) {
+        for (int i = 0; i < ticks; i++) {
+            HotGround.tick(level);
+        }
+    }
+
+    /** How many times someone this far from the middle of a TNT crater is hurt in as many ticks. */
+    private static int burnt(Site site, int away, int ticks, boolean hot, Consumer<IronGolem> first) {
+        // Off and on again, to forget the crater before.
+        site.set(BlastRules.HOT_CRATERS, false);
+        HotGround.tick(site.level);
+        site.set(BlastRules.HOT_CRATERS, hot);
+        site.build(flat(Blocks.DIRT));
+        site.explode(4.0F, Level.ExplosionInteraction.TNT, 42L);
+        BlockPos floor = site.middle.east(away);
+        while (site.level.getBlockState(floor.below()).isAir()) {
+            floor = floor.below();
+        }
+        IronGolem golem = EntityTypes.IRON_GOLEM.create(site.level, EntitySpawnReason.COMMAND);
+        golem.setNoAi(true);
+        golem.setPos(Vec3.atBottomCenterOf(floor));
+        golem.setOnGround(true);
+        site.level.addFreshEntity(golem);
+        first.accept(golem);
+        int times = 0;
+        for (int i = 0; i < ticks; i++) {
+            float before = golem.getHealth();
+            HotGround.tick(site.level);
+            golem.damageCooldownTime = Math.max(golem.damageCooldownTime - 1, 0);
+            times += golem.getHealth() < before ? 1 : 0;
+        }
+        golem.discard();
+        return times;
     }
 
     private static void noGriefing(GameTestHelper helper) {

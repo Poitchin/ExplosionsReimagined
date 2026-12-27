@@ -26,7 +26,9 @@ final class FoamParticle extends SingleQuadParticle {
     private final int variant;
     private final float startSize;
     private final float endSize;
-    private final float turn;
+    private final Quaternionf up;
+    private final Quaternionf down;
+    private int lastFrame = -1;
 
     /**
      * @param surface the height of the water's top here
@@ -41,7 +43,9 @@ final class FoamParticle extends SingleQuadParticle {
         this.lifetime = lifetime;
         this.startSize = startSize;
         this.endSize = endSize;
-        this.turn = this.random.nextFloat() * Mth.TWO_PI;
+        float turn = this.random.nextFloat() * Mth.TWO_PI;
+        this.up = new Quaternionf(UP).rotateZ(turn);
+        this.down = new Quaternionf(DOWN).rotateZ(turn);
         float shade = 0.9F + this.random.nextFloat() * 0.1F;
         this.setColor((color >> 16 & 0xFF) / 255.0F * shade, (color >> 8 & 0xFF) / 255.0F * shade, (color & 0xFF) / 255.0F * shade);
         this.look();
@@ -72,7 +76,11 @@ final class FoamParticle extends SingleQuadParticle {
 
     private void look() {
         float worn = (float) this.age / Math.max(this.lifetime, 1);
-        this.setSprite(Sprites.foam(this.variant, (int) ((worn - WHOLE) / (1.0F - WHOLE) * Sprites.FRAMES)));
+        int frame = Math.clamp((int) ((worn - WHOLE) / (1.0F - WHOLE) * Sprites.FRAMES), 0, Sprites.FRAMES - 1);
+        if (frame != this.lastFrame) {
+            this.lastFrame = frame;
+            this.setSprite(Sprites.foam(this.variant, frame));
+        }
     }
 
     @Override
@@ -84,8 +92,8 @@ final class FoamParticle extends SingleQuadParticle {
     /** Flat on the water, facing up and down, turned at random so patches side by side don't match. */
     @Override
     public void extract(QuadParticleRenderState state, Camera camera, float partialTick) {
-        this.extractRotatedQuad(state, camera, new Quaternionf(UP).rotateZ(this.turn), partialTick);
-        this.extractRotatedQuad(state, camera, new Quaternionf(DOWN).rotateZ(this.turn), partialTick);
+        this.extractRotatedQuad(state, camera, this.up, partialTick);
+        this.extractRotatedQuad(state, camera, this.down, partialTick);
     }
 
     @Override

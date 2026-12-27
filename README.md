@@ -20,7 +20,8 @@ Explosions Reimagined overhauls Minecraft explosions with richer visuals, distan
 
 ## Features
 
-- **Visuals & audio:** Flash, fireball rising into a cooling smoke plume, burning fragments, crater smoulder, shockwave-swept ground dust, flying debris, and a mist shockwave. Distance-delayed sound (muffled by walls) with synced camera shake. Fire and dust travel down tunnels, and blasts are seen and heard far beyond vanilla's 64-block range (up to 288 blocks for TNT, and up to 720 blocks for huge blasts).
+- **Visuals & audio:** Flash, fireball rising into a cooling smoke plume, burning fragments, crater smoulder, soot and glowing embers left on the ground, shockwave-swept ground dust, flying debris, creepers that burst into their parts, and a mist shockwave. Distance-delayed sound (muffled by walls) with synced camera shake. Fire and dust travel down tunnels, and blasts are seen and heard far beyond vanilla's 64-block range (up to 288 blocks for TNT, and up to 720 blocks for huge blasts).
+- **In the air:** High up, blasts burst evenly in every direction, without ground dust or a stem under the mushroom cloud. The closer to the ground, the more of both.
 - **Underwater:** Pulsing white water, rising bubbles, bottom silt, and a surface dome with falling spray. Large underwater blasts throw up tall water plumes and a surface condensation dome; deep blasts surface later as foam, while flash dims blue and sound loses its crack.
 - **Natural craters:** Rounded bowls that reach further along tunnels and less into walls.
 - **Chains & high-power blasts:** Nearby blasts merge into a single escalating explosion. Large chains (~27+ TNT) or single blasts with power ≥ 12 scale up with a full flash, shockwave, rolling rumble, extended camera shake, and a rolling mushroom cloud under open sky—capped to stay playable.
@@ -55,14 +56,14 @@ Download the jar for your loader from [Releases](https://github.com/Poitchin/Exp
 | Installed on | Behavior |
 | --- | --- |
 | Both sides | Everything works |
-| Client only | Nearby effects work (except debris); craters stay vanilla |
+| Client only | Nearby effects work (except block debris); craters stay vanilla |
 | Server only | Craters and game rules work; unmodded clients see vanilla explosions |
 
 ## Settings
 
 Open via NeoForge's Config button, Mod Menu on Fabric, or `/explosions` (or change settings directly with `/explosions <setting> [value]`, saved to `config/explosions_reimagined.json`).
 
-Tune or toggle smoke, debris, camera shake, flashes, shockwaves, mushroom clouds, and delayed sound—or switch back to vanilla effects. Respects vanilla's **Particles**, **Damage Tilt**, and **Hide Lightning Flashes** options.
+Tune or toggle smoke, debris, camera shake, flashes, shockwaves, mushroom clouds, scorched ground, and delayed sound—or switch back to vanilla effects. Respects vanilla's **Particles**, **Damage Tilt**, and **Hide Lightning Flashes** options.
 
 ### Game rules
 
@@ -74,6 +75,7 @@ Set per world in the settings screen, game rules screen, or with `/gamerule`:
 | `explosions_reimagined:shatter_glass` | off | Glass in line of sight shatters up to 4× power (TNT: 16 blocks) |
 | `explosions_reimagined:strip_leaves` | off | Strips leaves up to 2.5× power |
 | `explosions_reimagined:rubble` | off | Launches non-ore blocks as falling blocks instead of item drops |
+| `explosions_reimagined:hot_craters` | off | Fresh craters hurt like magma blocks while their embers glow |
 
 ## Compatibility
 

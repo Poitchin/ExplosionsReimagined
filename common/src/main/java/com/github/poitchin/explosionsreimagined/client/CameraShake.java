@@ -44,10 +44,6 @@ public final class CameraShake {
         return (float) Math.min(Math.pow(near, 1.4) * Math.sqrt(radius / 4.0), 1.0);
     }
 
-    static void jolt(float strength) {
-        jolt(strength, 4.0F);
-    }
-
     static void jolt(float strength, float radius) {
         if (strength <= 0.0F) {
             return;

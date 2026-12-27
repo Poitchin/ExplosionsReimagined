@@ -7,6 +7,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.phys.Vec3;
+import org.jspecify.annotations.Nullable;
 
 /**
  * What something huge under water raises instead of a {@link MushroomCloud}: a tall column of white water that keeps
@@ -14,8 +15,8 @@ import net.minecraft.world.phys.Vec3;
  */
 final class WaterColumn {
     private static final List<WaterColumn> COLUMNS = new ArrayList<>();
+    /** Columns still climbing. Past this the quietest gets no more water, and falls back. */
     private static final int MAX_COLUMNS = 3;
-    private static final float MAX_SIZE = 48.0F;
     /** How long it keeps being fed after the last blast, in ticks. */
     private static final int FED = 24;
     /** Ticks over which the collapsing column rolls out its base-surge mist wall across the water. */
@@ -32,6 +33,8 @@ final class WaterColumn {
     private boolean silent;
     private int wait;
     private int quiet;
+    /** Set once it takes no more water, however long the blasts go on. */
+    private boolean finished;
     private float owed;
     private int surgeAge;
 
@@ -40,7 +43,7 @@ final class WaterColumn {
         this.x = center.x;
         this.z = center.z;
         this.surface = water.surface();
-        float capped = Math.min(size, MAX_SIZE);
+        float capped = Math.min(size, Chain.MAX_SIZE);
         this.size = capped;
         this.wanted = capped;
         this.silent = silent;
@@ -53,22 +56,29 @@ final class WaterColumn {
         COLUMNS.clear();
     }
 
-    static WaterColumn rise(Minecraft minecraft, ClientLevel level, Vec3 center, Water water, float size, boolean silent, BlastProfile profile) {
+    /** A new column, or null if smoke is turned off. */
+    static @Nullable WaterColumn rise(Minecraft minecraft, ClientLevel level, Vec3 center, Water water, float size, boolean silent, BlastProfile profile) {
         float share = BoomConfig.get().smoke * BoomConfig.particleShare(minecraft);
         if (share <= 0.0F) {
             return null;
         }
-        if (COLUMNS.size() >= MAX_COLUMNS) {
-            COLUMNS.removeFirst();
+        List<WaterColumn> climbing = COLUMNS.stream().filter(column -> !column.finished).toList();
+        if (climbing.size() >= MAX_COLUMNS) {
+            Chain.quietest(climbing, column -> column.quiet).finished = true;
         }
         WaterColumn column = new WaterColumn(level, center, water, size, silent, share, profile);
         COLUMNS.add(column);
         return column;
     }
 
+    /** Whether it no longer stands for blasts still going off under it. */
+    boolean isFinished() {
+        return this.finished;
+    }
+
     /** @param size the size of all that has gone off so far; @param quiet ticks since the last of it */
     void feed(float size, int quiet, boolean silent) {
-        this.wanted = Math.min(size, MAX_SIZE);
+        this.wanted = Math.min(size, Chain.MAX_SIZE);
         this.silent &= silent;
         if (quiet == 0) {
             this.quiet = 0;
@@ -86,7 +96,7 @@ final class WaterColumn {
 
     /** Ticks after surface breach until the main column crashes back into the water and rolls out its base surge. */
     static int fallTicks(float size) {
-        return Math.max(FED + 10, (int) Math.round(Surface.flightTicks(height(Math.min(size, MAX_SIZE))) * 0.72));
+        return Math.max(FED + 10, (int) Math.round(Surface.flightTicks(height(Math.min(size, Chain.MAX_SIZE))) * 0.72));
     }
 
     private boolean tick(Minecraft minecraft) {
@@ -100,7 +110,7 @@ final class WaterColumn {
         float share = Math.min(this.share, 1.5F);
         // Broad churning base with a thick, rounded central plume: highest in the middle, curving organically lower at the edges.
         float baseRadius = Math.min(this.size * 0.46F, 15.5F);
-        if (this.quiet < FED) {
+        if (this.quiet < FED && !this.finished) {
             double height = height(this.size);
             int flight = Surface.flightTicks(height);
             // Taper speed gently over the feed window so the plume stays dense down to the waterline.
@@ -127,7 +137,7 @@ final class WaterColumn {
                 float big = baseBig * (0.85F + random.nextFloat() * 0.42F);
                 int life = Math.max((int) Math.round(flight * Math.sqrt(heightShare) * tail) + 14 + random.nextInt(16), 22);
                 minecraft.particleEngine.add(new SprayParticle(this.level, sx, this.surface + 0.3, sz, Mth.cos((float) angle) * vy * lean, vy,
-                    Mth.sin((float) angle) * vy * lean, life, big * 0.65F, big * 1.45F, 0.10F, 0.985, Surface.GRAVITY, this.foam, 0.20F));
+                    Mth.sin((float) angle) * vy * lean, life, big * 0.65F, big * 1.45F, 0.10F, Surface.PLUME_DRAG, Surface.GRAVITY, this.foam, 0.20F));
             }
         } else if (this.quiet >= fallTicks(this.size)) {
             // The column has crashed back down: roll a thick wall of base-surge mist and foam out over the water.

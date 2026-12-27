@@ -21,6 +21,8 @@ public final class BlastRules {
     public static final GameRule<Boolean> STRIP_LEAVES = rule(false);
     /** Some of the broken blocks are thrown out whole and land again, instead of dropping as items. */
     public static final GameRule<Boolean> RUBBLE = rule(false);
+    /** The ground of a fresh crater burns whoever stands on it, as magma blocks do, while its embers glow. */
+    public static final GameRule<Boolean> HOT_CRATERS = rule(false);
 
     private BlastRules() {
     }
@@ -31,6 +33,7 @@ public final class BlastRules {
         registry.accept(ExplosionsReimagined.id("shatter_glass"), SHATTER_GLASS);
         registry.accept(ExplosionsReimagined.id("strip_leaves"), STRIP_LEAVES);
         registry.accept(ExplosionsReimagined.id("rubble"), RUBBLE);
+        registry.accept(ExplosionsReimagined.id("hot_craters"), HOT_CRATERS);
     }
 
     private static GameRule<Boolean> rule(boolean normally) {

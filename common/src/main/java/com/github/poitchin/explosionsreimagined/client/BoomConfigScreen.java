@@ -46,6 +46,7 @@ public final class BoomConfigScreen extends OptionsSubScreen implements HasGamem
         RULES.put("shatter_glass", BlastRules.SHATTER_GLASS);
         RULES.put("strip_leaves", BlastRules.STRIP_LEAVES);
         RULES.put("rubble", BlastRules.RUBBLE);
+        RULES.put("hot_craters", BlastRules.HOT_CRATERS);
     }
 
     private final BoomConfig before = BoomConfig.get().copy();
@@ -101,7 +102,8 @@ public final class BoomConfigScreen extends OptionsSubScreen implements HasGamem
         this.list.addHeader(heading("look"));
         this.addEffects(slider("smoke", config.smoke, share -> config.smoke = share), slider("debris", config.debris, share -> config.debris = share));
         this.addEffects(toggle("flash", 150, config.flash, on -> config.flash = on), toggle("shockwave", 150, config.shockwave, on -> config.shockwave = on));
-        this.addEffects(toggle("mushroom_clouds", 150, config.mushroomClouds, on -> config.mushroomClouds = on), null);
+        this.addEffects(toggle("mushroom_clouds", 150, config.mushroomClouds, on -> config.mushroomClouds = on),
+            toggle("scorched_ground", 150, config.scorchedGround, on -> config.scorchedGround = on));
 
         this.list.addHeader(heading("feel"));
         this.addEffects(slider("camera_shake", config.cameraShake, share -> config.cameraShake = share),

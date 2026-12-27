@@ -50,8 +50,7 @@ public final class Ripple {
 
         /** Fast at first, then slowing. */
         float size(float age) {
-            float left = 1.0F - Math.min(age / this.ticks, 1.0F);
-            return this.reach * (1.0F - left * left);
+            return GroundDust.radiusAt(this.reach, age, this.ticks);
         }
     }
 

@@ -1,6 +1,7 @@
 package com.github.poitchin.explosionsreimagined;
 
 import com.github.poitchin.explosionsreimagined.blast.Cause;
+import com.github.poitchin.explosionsreimagined.blast.HotGround;
 import com.github.poitchin.explosionsreimagined.network.BlastNetwork;
 import com.github.poitchin.explosionsreimagined.network.BlastPayload;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
@@ -24,8 +25,8 @@ public final class BlastServer {
     /** Explosions per tick that reach beyond vanilla's 64 blocks: past that they are one roar in the distance anyway. */
     private static final int FAR_PER_TICK = 48;
     private static final double VANILLA_RANGE = 64.0;
-    /** Too far off to make out flying blocks, so they aren't sent. */
-    private static final double DEBRIS_RANGE = 128.0;
+    /** Blocks go to players this much further off than they are drawn from: the camera may be nearer than the player. */
+    private static final double DEBRIS_MARGIN = 16.0;
 
     private static int tick = -1;
     private static int blocksThisTick;
@@ -52,9 +53,9 @@ public final class BlastServer {
         return Math.min(384.0 + Math.sqrt(radius - 6.0) * 52.0, 720.0);
     }
 
-    /** How far away flying block debris is worth sending, in blocks. */
+    /** How far away flying blocks can be made out, in blocks. Clients further off don't draw them. */
     public static double debrisRange(float radius) {
-        return Math.clamp(96.0 + 8.0 * radius, DEBRIS_RANGE, 256.0);
+        return Math.min(64.0 + 8.0 * radius, 256.0);
     }
 
     /** An ordinary explosion, going by its sound: wind charges and other mods' special ones bring their own effects. */
@@ -109,6 +110,7 @@ public final class BlastServer {
         if (!isOrdinary(sound) || explosion.radius() <= 0.0F) {
             return;
         }
+        HotGround.add(level, explosion.center(), explosion.radius(), cause);
         newTick(level);
         double range = range(explosion.radius());
         boolean far = farThisTick++ < FAR_PER_TICK;
@@ -116,7 +118,7 @@ public final class BlastServer {
         Broken broken = ((Recorder) explosion).explosions_reimagined$broken();
         BlastPayload near = null;
         BlastPayload distant = null;
-        double debrisReach = debrisRange(explosion.radius());
+        double debrisReach = debrisRange(explosion.radius()) + DEBRIS_MARGIN;
         for (ServerPlayer player : level.players()) {
             double distance = player.distanceToSqr(explosion.center());
             if (distance >= reach * reach) {

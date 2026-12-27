@@ -27,6 +27,8 @@ public final class BoomConfig {
     public boolean shockwave = true;
     /** The cloud that rises from huge explosions or dozens of TNT going off together. */
     public boolean mushroomClouds = true;
+    /** Charred soot and cooling embers left on surfaces just after a blast, fading over time. */
+    public boolean scorchedGround = true;
     /** How much fire, smoke and dust, 0 to 2. Also scaled by the game's Particles setting. */
     public float smoke = 1.0F;
     /** How many pieces of broken blocks, 0 to 2. Also scaled by the game's Particles setting. */
@@ -87,6 +89,7 @@ public final class BoomConfig {
         this.flash = other.flash;
         this.shockwave = other.shockwave;
         this.mushroomClouds = other.mushroomClouds;
+        this.scorchedGround = other.scorchedGround;
         this.smoke = other.smoke;
         this.debris = other.debris;
         this.delayedSound = other.delayedSound;

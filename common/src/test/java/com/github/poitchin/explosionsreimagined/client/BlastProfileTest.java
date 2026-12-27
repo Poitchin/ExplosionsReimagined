@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.poitchin.explosionsreimagined.blast.Cause;
+import com.github.poitchin.explosionsreimagined.blast.Heat;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
 import java.io.IOException;
@@ -19,6 +20,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.level.block.Blocks;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -51,6 +53,20 @@ class BlastProfileTest {
 
     private static BlastProfile of(EntityType<?> type, boolean charged) {
         return BlastProfiles.find(sorted, new Cause(type, null, null, charged, false));
+    }
+
+    /** The server has no profiles, so it keeps its own list of how hot each kind leaves the ground. */
+    @Test
+    void theServerKnowsHowHotEachIs() {
+        for (Cause cause : List.of(Cause.UNKNOWN, new Cause(EntityTypes.TNT, null, null, false, false), new Cause(EntityTypes.CREEPER, null, null, false, false),
+            new Cause(EntityTypes.CREEPER, null, null, true, false), new Cause(EntityTypes.END_CRYSTAL, null, null, false, false),
+            new Cause(EntityTypes.FIREBALL, null, null, false, true), new Cause(EntityTypes.SULFUR_CUBE, null, null, false, false),
+            new Cause(EntityTypes.WITHER, null, null, false, false), new Cause(EntityTypes.WITHER_SKULL, null, null, false, false),
+            new Cause(null, Blocks.RESPAWN_ANCHOR, null, false, true))) {
+            assertEquals(Scorch.heat(BlastProfiles.find(sorted, cause)), Heat.of(cause), cause.toString());
+        }
+        // Tags, as the one for beds, aren't loaded here.
+        assertEquals(Scorch.heat(named("bed")), Heat.of(new Cause(null, Blocks.BED.pick(DyeColor.RED), null, false, true)));
     }
 
     @Test

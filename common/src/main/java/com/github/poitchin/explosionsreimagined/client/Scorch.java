@@ -1,0 +1,1059 @@
+package com.github.poitchin.explosionsreimagined.client;
+
+import com.github.poitchin.explosionsreimagined.ExplosionsReimagined;
+import com.github.poitchin.explosionsreimagined.blast.Heat;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.stream.Collectors;
+import net.minecraft.client.Camera;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.SubmitNodeCollection;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.culling.Frustum;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.ParticleGroupRenderState;
+import net.minecraft.client.renderer.state.level.ParticlesRenderState;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.util.Mth;
+import net.minecraft.util.RandomSource;
+import net.minecraft.util.Util;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import org.joml.Vector4f;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Charred soot and cooling embers left on solid surfaces around a fresh explosion, wearing off over time (and faster in
+ * rain). Only this client sees them: they leave the world's blocks alone. They are drawn on the pixels of the blocks'
+ * own textures, in a few flat shades: each face gets a {@value #TILE} by {@value #TILE} tile that says how much soot and heat each pixel
+ * holds, and {@link ScorchRenderer} turns that into colours.
+ */
+public final class Scorch {
+    private static final int MAX_PATCHES = 24;
+    /** Past these, the faintest go. */
+    private static final int MAX_FACES = 4000;
+    /** Pixels along the side of a block. */
+    static final int TILE = 16;
+    /** Soot is worked out at this many places each way on a face, plus one, and in between for its pixels; wide marks fewer. */
+    private static final int DETAIL = 4;
+    private static final int WIDE_DETAIL = 2;
+    private static final float WIDE_REACH = 14.0F;
+    /** How many ticks to wait for the server's crater to arrive after the explosion packet, if nothing is seen to change sooner. */
+    private static final int BAKE_DELAY = 3;
+    private static final float MAX_SOOT_ALPHA = 0.94F;
+    private static final float MIN_FACE_ALPHA = 0.08F;
+    /** Tiny nudge off the block face on top of VIEW_OFFSET_Z_LAYERING to prevent grazing-angle z-fighting. */
+    private static final float NORMAL_OFFSET = 0.002F;
+    /** After a block of a patch changes, how many ticks until its faces are looked over: more tend to follow at once. */
+    private static final int VALIDATE_DELAY = 4;
+    /** How often they are anyway, for the light on them and for chunks that went. */
+    private static final int VALIDATE_INTERVAL = 100;
+    /** Window (in ticks) after a blast during which newly landed rubble triggers a re-bake so it gets scorched too. */
+    private static final float RUBBLE_WINDOW = Heat.SETTLED;
+    private static final int MAX_REBAKES = 3;
+    /** A block's top smokes while as many of its pixels as this glow: the very last sparks don't. */
+    private static final int SMOKING_PIXELS = 8;
+    /** Puffs of smoke off embers in a tick, over all marks, so that a field of craters doesn't fill the sky. */
+    private static final int MAX_WISPS = 3;
+    /** How far from a mark its embers are still seen to smoke. */
+    private static final double SMOKE_RANGE = 96.0;
+
+    /**
+     * Unit-cube vertex offsets [dir][corner][xyz] in counter-clockwise winding order matching each face's outward
+     * normal, as the backs of faces aren't drawn.
+     */
+    private static final float[][][] FACE_CORNERS = {
+        // DOWN (0, -1, 0)
+        {{0, 0, 1}, {0, 0, 0}, {1, 0, 0}, {1, 0, 1}},
+        // UP (0, +1, 0)
+        {{0, 1, 0}, {0, 1, 1}, {1, 1, 1}, {1, 1, 0}},
+        // NORTH (0, 0, -1)
+        {{1, 1, 0}, {1, 0, 0}, {0, 0, 0}, {0, 1, 0}},
+        // SOUTH (0, 0, +1)
+        {{0, 1, 1}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}},
+        // WEST (-1, 0, 0)
+        {{0, 1, 0}, {0, 0, 0}, {0, 0, 1}, {0, 1, 1}},
+        // EAST (+1, 0, 0)
+        {{1, 1, 1}, {1, 0, 1}, {1, 0, 0}, {1, 1, 0}}
+    };
+
+    private static final Direction[] DIRECTIONS = Direction.values();
+    private static final List<AABB> WHOLE_BLOCK = List.of(new AABB(0.0, 0.0, 0.0, 1.0, 1.0, 1.0));
+    /** The longest a streak gets, as a share of the reach. */
+    private static final float LONGEST_STREAK = 1.1F;
+
+    private static final class Face {
+        final int x;
+        final int y;
+        final int z;
+        final Direction dir;
+        /** For blocks that aren't whole, and may change shape. */
+        final @Nullable BlockState state;
+        /** On the block's outer side, where a neighbour can cover it. */
+        final boolean outer;
+        /** Its four corners, each as x, y, z within the block and u, v on its tile. */
+        final float[] corners;
+        final float peak;
+        /** How hot its hottest pixels are at first, 0 to 1. */
+        final float heat;
+        /** Its pixels, until they are on the patch's texture. */
+        byte @Nullable [] pixels;
+        /** Which tile of that texture is its own. */
+        int tile;
+        /** How bright it is here, 0 to 15, looked up now and then so torches and nightfall shade the soot. */
+        int light = 15;
+        /** The same, apart: from lamps and from the sky, which shader packs light each in their own way. */
+        int blockLight;
+        int skyLight = 15;
+
+        Face(int x, int y, int z, Direction dir, @Nullable BlockState state, boolean outer, float[] corners, float peak, float heat, byte[] pixels) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.dir = dir;
+            this.state = state;
+            this.outer = outer;
+            this.corners = corners;
+            this.peak = peak;
+            this.heat = heat;
+            this.pixels = pixels;
+        }
+    }
+
+    /** Faces and the texture with their tiles. */
+    private record Baked(List<Face> faces, ScorchRenderer.@Nullable Tiles tiles) {
+        static final Baked NOTHING = new Baked(new ArrayList<>(), null);
+    }
+
+    /**
+     * A spot where the embers smoke for a while, before another one does.
+     *
+     * @param until  the mark's age when it stops
+     * @param period how many ticks lie between its bursts
+     */
+    private record Wisp(Face face, float until, float period, float phase, float vigor, double leanX, double leanZ) {
+    }
+
+    private static final class Patch {
+        Vec3 center;
+        float radius;
+        final int seed;
+        int sootColor;
+        int emberColor;
+        Heat heat;
+        int emberTicks;
+        int smokeColor;
+        float smokeLinger;
+        int holdTicks;
+        int fadeTicks;
+        /** Ticks until (re-)baking geometry from the world; 0 when baked and current. */
+        int bakeWait;
+        boolean baked;
+        /** Ticks until its faces are looked over, after a block changed; 0 when there is no need. */
+        int lookWait;
+        final ScorchRenderer.Mesh mesh = new ScorchRenderer.Mesh();
+        /** Whether the mesh is made for a shader pack. */
+        boolean forPack;
+        /** The next faces, being worked out in the background. */
+        @Nullable CompletableFuture<Baked> baking;
+        int rebakes;
+        float age;
+        List<Face> faces = List.of();
+        /** Those of them that embers can smoke from, the hottest first. */
+        List<Face> smoking = List.of();
+        final List<Wisp> wisps = new ArrayList<>();
+        /** What the mesh's places are measured from: the centre may move on before the next bake. */
+        Vec3 origin;
+        AABB bounds;
+
+        Patch(Vec3 center, float radius, int seed, BlastProfile profile, int smokeColor) {
+            this.center = center;
+            this.origin = center;
+            this.radius = radius;
+            this.seed = seed;
+            this.applyProfile(profile, smokeColor);
+            this.bakeWait = BAKE_DELAY;
+            this.bounds = boundsFor(center, reach(radius));
+        }
+
+        void applyProfile(BlastProfile profile, int smokeColor) {
+            this.sootColor = sootColor(profile);
+            this.emberColor = emberColor(profile);
+            this.heat = heat(profile);
+            this.emberTicks = this.heat.ticks(this.radius);
+            this.smokeColor = smokeColor;
+            this.smokeLinger = profile.smoke().linger();
+            this.holdTicks = holdDuration(this.radius);
+            this.fadeTicks = fadeDuration(this.radius);
+        }
+
+        /** Has the quads sent to the graphics card again. */
+        void send() {
+            this.mesh.replace(this.forPack ? packVertices(this.faces, this.origin, this.mesh.rows()) : vertices(this.faces, this.origin), this.forPack);
+        }
+
+        float totalTicks() {
+            return this.holdTicks + this.fadeTicks;
+        }
+
+        /** How much of the soot is left, 1 to 0: it wears off pixel by pixel, the thinnest first. */
+        float sootLeft(float time) {
+            return Math.clamp(1.0F - (time - this.holdTicks) / Math.max(this.fadeTicks, 1), 0.0F, 1.0F);
+        }
+
+        boolean hasActiveEmbers(float time) {
+            return this.heat.strength() > 0.01F && time < this.emberTicks;
+        }
+    }
+
+    private static final List<Patch> PATCHES = new ArrayList<>();
+    private static int clock;
+
+    private Scorch() {
+    }
+
+    static void clear() {
+        PATCHES.forEach(patch -> patch.mesh.close());
+        PATCHES.clear();
+    }
+
+    /** Called for every block that changes in the client's world ({@code ClientLevelMixin}). */
+    public static void blockChanged(BlockPos pos) {
+        for (Patch patch : PATCHES) {
+            boolean opening = !patch.baked && patch.bakeWait > 1;
+            if ((patch.lookWait == 0 || opening) && patch.bounds.contains(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5)) {
+                patch.lookWait = VALIDATE_DELAY;
+                if (opening) {
+                    // The crater is here: its soot belongs to the blast, and mustn't come after it.
+                    patch.bakeWait = 1;
+                }
+            }
+        }
+    }
+
+    /**
+     * Schedules scorched ground for a blast if enabled and not submerged underwater.
+     *
+     * @param smokeColor of what rises from its embers, see {@link BlastEffects#smoulderColor}
+     */
+    static void add(Minecraft minecraft, Vec3 center, float radius, BlastProfile profile, @Nullable Water water, int smokeColor) {
+        if (!BoomConfig.get().scorchedGround || radius <= 0.25F) {
+            return;
+        }
+        // Submerged blasts are quenched by water.
+        if (water != null && water.under() > 0.45F) {
+            return;
+        }
+        double viewRange = Math.max(96.0, radius * 10.0);
+        if (minecraft.gameRenderer.mainCamera().position().distanceToSqr(center) > viewRange * viewRange) {
+            return;
+        }
+        float clampedRadius = Math.min(radius, Heat.MAX_RADIUS);
+        // Merge rapid nearby blasts (e.g. TNT chains) into one growing scorch zone rather than stacking duplicates.
+        for (Patch patch : PATCHES) {
+            if (patch.age < Heat.MERGE_WINDOW) {
+                double mergeReach = Heat.mergeReach(patch.radius, clampedRadius);
+                if (patch.center.distanceToSqr(center) < mergeReach * mergeReach) {
+                    double v0 = cube(patch.radius);
+                    double v1 = cube(clampedRadius);
+                    double total = v0 + v1;
+                    patch.center = patch.center.lerp(center, v1 / total);
+                    patch.radius = Math.min((float) Math.cbrt(total), Heat.MAX_RADIUS);
+                    patch.age = 0.0F;
+                    patch.rebakes = 0;
+                    patch.applyProfile(profile, smokeColor);
+                    patch.bakeWait = BAKE_DELAY;
+                    patch.bounds = boundsFor(patch.center, reach(patch.radius));
+                    return;
+                }
+            }
+        }
+        if (PATCHES.size() >= MAX_PATCHES) {
+            evictOldest();
+        }
+        int seed = mixHash(Mth.floor(center.x * 16.0), Mth.floor(center.y * 16.0), Mth.floor(center.z * 16.0) ^ clock);
+        PATCHES.add(new Patch(center, clampedRadius, seed, profile, smokeColor));
+    }
+
+    private static void evictOldest() {
+        int worst = 0;
+        float highestProgress = -1.0F;
+        for (int i = 0; i < PATCHES.size(); i++) {
+            Patch p = PATCHES.get(i);
+            float progress = p.age / Math.max(p.totalTicks(), 1.0F);
+            if (progress > highestProgress) {
+                highestProgress = progress;
+                worst = i;
+            }
+        }
+        PATCHES.remove(worst).mesh.close();
+    }
+
+    static void tick(Minecraft minecraft, ClientLevel level) {
+        if (!BoomConfig.get().scorchedGround) {
+            clear();
+            return;
+        }
+        clock++;
+        boolean raining = level.isRaining();
+        BlockPos.MutableBlockPos checkPos = new BlockPos.MutableBlockPos();
+        BlockPos.MutableBlockPos neighborPos = new BlockPos.MutableBlockPos();
+        boolean busy = false;
+        float smoke = BoomConfig.get().smoke * BoomConfig.particleShare(minecraft);
+        Vec3 eye = minecraft.gameRenderer.mainCamera().position();
+        int wisps = 0;
+        for (int idx = PATCHES.size() - 1; idx >= 0; idx--) {
+            Patch patch = PATCHES.get(idx);
+            // One a tick, so a chain's many marks don't all land in the same frame.
+            if (patch.bakeWait > 1) {
+                patch.bakeWait--;
+            } else if (patch.bakeWait == 1 && !busy && patch.baking == null) {
+                patch.bakeWait = 0;
+                patch.baking = bake(level, patch);
+                busy = true;
+            }
+            if (patch.baking != null && patch.baking.isDone()) {
+                adopt(level, patch);
+            }
+            if (!patch.baked) {
+                continue;
+            }
+            // Rain washes soot away and cools embers faster under open sky.
+            float step = 1.0F;
+            if (raining) {
+                checkPos.set(Mth.floor(patch.center.x), Mth.floor(patch.center.y) + 1, Mth.floor(patch.center.z));
+                if (level.isRainingAt(checkPos)) {
+                    step = 3.0F;
+                }
+            }
+            patch.age += step;
+            if (patch.age >= patch.totalTicks() || (patch.faces.isEmpty() && patch.bakeWait == 0 && patch.baking == null)) {
+                PATCHES.remove(idx).mesh.close();
+                continue;
+            }
+            if (patch.lookWait > 1) {
+                patch.lookWait--;
+            } else if (patch.bakeWait == 0 && patch.baking == null && (patch.lookWait == 1 || (clock + patch.seed) % VALIDATE_INTERVAL == 0)) {
+                patch.lookWait = 0;
+                if (validateFaces(level, patch, checkPos, neighborPos)) {
+                    patch.smoking = smoking(patch.faces);
+                    patch.send();
+                }
+            }
+            if (smoke > 0.0F && patch.hasActiveEmbers(patch.age) && eye.distanceToSqr(patch.center) < SMOKE_RANGE * SMOKE_RANGE) {
+                wisps += smoke(minecraft, level, patch, smoke, MAX_WISPS - wisps);
+            }
+        }
+    }
+
+    /** Puts the faces that were worked out in the background in place. */
+    private static void adopt(ClientLevel level, Patch patch) {
+        Baked baked = patch.baking.exceptionally(problem -> {
+            ExplosionsReimagined.LOG.error("Couldn't work out where a blast's soot goes", problem);
+            return Baked.NOTHING;
+        }).join();
+        patch.faces = baked.faces;
+        patch.baking = null;
+        patch.baked = true;
+        // The world may have moved on meanwhile; this also lights them.
+        validateFaces(level, patch, new BlockPos.MutableBlockPos(), new BlockPos.MutableBlockPos());
+        patch.wisps.clear();
+        patch.smoking = smoking(patch.faces);
+        patch.origin = patch.center;
+        patch.mesh.replace(baked.tiles);
+        patch.send();
+    }
+
+    private static List<Face> smoking(List<Face> faces) {
+        return faces.stream().filter(face -> face.dir == Direction.UP && face.heat > 0.1F)
+            .sorted(Comparator.comparingDouble((Face face) -> face.heat).reversed()).toList();
+    }
+
+    /**
+     * Lets thin smoke up from embers that still glow, a few spots at a time and ever fewer as they go out.
+     *
+     * @return how many puffs that took
+     */
+    private static int smoke(Minecraft minecraft, ClientLevel level, Patch patch, float amount, int most) {
+        float coldest = patch.heat.coldest(patch.age, patch.radius);
+        int glowing = 0;
+        while (glowing < patch.smoking.size() && patch.smoking.get(glowing).heat > coldest) {
+            glowing++;
+        }
+        patch.wisps.removeIf(wisp -> patch.age >= wisp.until || wisp.face.heat <= coldest || !patch.smoking.contains(wisp.face));
+        RandomSource random = level.getRandom();
+        if (patch.wisps.size() < smokingSpots(patch.radius, glowing)) {
+            float strength = 0.7F + random.nextFloat() * 0.5F;
+            double lean = random.nextDouble() * Math.TAU;
+            double leaning = 0.006 + random.nextDouble() * 0.014;
+            patch.wisps.add(new Wisp(patch.smoking.get(random.nextInt(glowing)), patch.age + 40.0F + random.nextInt(60), 14.0F + random.nextFloat() * 12.0F,
+                random.nextFloat(), strength, Math.cos(lean) * leaning, Math.sin(lean) * leaning));
+        }
+        int made = 0;
+        float scale = BlastEffects.puffScale(patch.radius / 4.0F);
+        for (Wisp wisp : patch.wisps) {
+            double burst = Math.sin(Math.PI * (patch.age / wisp.period + wisp.phase));
+            // It takes over from the crater's first smoke as that thins out.
+            float wanted = 0.32F * amount * wisp.vigor * smokeRamp(patch.age) * (float) (burst * burst);
+            for (int i = BlastEffects.count(random, wanted); i > 0 && made < most; i--) {
+                Face face = wisp.face;
+                float size = Mth.sqrt(scale) * (0.30F + random.nextFloat() * 0.16F) * wisp.vigor;
+                double rise = Math.sqrt(scale) * wisp.vigor;
+                minecraft.particleEngine.add(new PuffParticle(level, face.x + 0.2 + random.nextDouble() * 0.6, face.y + face.corners[1] + 0.05,
+                    face.z + 0.2 + random.nextDouble() * 0.6, (random.nextDouble() - 0.5) * 0.015 + wisp.leanX, (0.05 + random.nextDouble() * 0.03) * rise,
+                    (random.nextDouble() - 0.5) * 0.015 + wisp.leanZ, (int) ((40 + random.nextInt(35)) * patch.smokeLinger), size * 0.5F, size * 1.5F, 0.035F,
+                    0.965, 0.003 * rise, patch.smokeColor));
+                made++;
+            }
+        }
+        return made;
+    }
+
+    /** From how many spots embers smoke at once, by how many blocks still glow. */
+    static int smokingSpots(float radius, int glowing) {
+        return Math.min(3 + (int) (radius / 4.0F), (glowing + 5) / 6);
+    }
+
+    static float smokeRamp(float age) {
+        return Math.clamp((age - 15.0F) / 40.0F, 0.0F, 1.0F);
+    }
+
+    /** @return whether it looks different now */
+    private static boolean validateFaces(ClientLevel level, Patch patch, BlockPos.MutableBlockPos pos, BlockPos.MutableBlockPos neighbor) {
+        if (patch.faces.isEmpty()) {
+            return false;
+        }
+        boolean relit = false;
+        boolean coveredByNewBlock = false;
+        int before = patch.faces.size();
+        int broken = 0;
+        for (Iterator<Face> it = patch.faces.iterator(); it.hasNext(); ) {
+            Face face = it.next();
+            pos.set(face.x, face.y, face.z);
+            if (!level.hasChunkAt(pos)) {
+                it.remove();
+                continue;
+            }
+            neighbor.set(face.x + face.dir.getStepX(), face.y + face.dir.getStepY(), face.z + face.dir.getStepZ());
+            BlockState state = level.getBlockState(pos);
+            BlockState adj = level.getBlockState(neighbor);
+            boolean there = face.state == null ? state.isSolidRender() : state == face.state;
+            boolean covered = face.outer && adj.isSolidRender();
+            if (!there || covered || !adj.getFluidState().isEmpty()) {
+                if (there && covered) {
+                    coveredByNewBlock = true;
+                } else if (!there) {
+                    broken++;
+                }
+                it.remove();
+                continue;
+            }
+            int light = level.getMaxLocalRawBrightness(neighbor);
+            int blockLight = level.getBrightness(LightLayer.BLOCK, neighbor);
+            int skyLight = level.getBrightness(LightLayer.SKY, neighbor);
+            relit |= patch.forPack ? blockLight != face.blockLight || skyLight != face.skyLight : light != face.light;
+            face.light = light;
+            face.blockLight = blockLight;
+            face.skyLight = skyLight;
+        }
+        // When thrown rubble lands back onto the crater/rim shortly after the blast, re-bake once it settles so the
+        // landed blocks pick up the soot smoothly instead of leaving clean green squares.
+        // The same when later blasts of a chain dig on, and lay bare blocks that weren't there to be scorched.
+        boolean dugUp = broken > 8 && broken * 12 > before;
+        if ((coveredByNewBlock || dugUp) && patch.age < RUBBLE_WINDOW && patch.rebakes < MAX_REBAKES) {
+            patch.rebakes++;
+            patch.bakeWait = dugUp ? 12 : 4;
+        }
+        return relit || patch.faces.size() != before;
+    }
+
+    /** The faces' corners, as {@link ScorchRenderer}'s shader takes them. */
+    private static ByteBuffer vertices(List<Face> faces, Vec3 origin) {
+        ByteBuffer out = ByteBuffer.allocateDirect(faces.size() * 4 * DefaultVertexFormat.POSITION_TEX_COLOR.getVertexSize()).order(ByteOrder.nativeOrder());
+        for (Face face : faces) {
+            float ox = (float) (face.x - origin.x) + face.dir.getStepX() * NORMAL_OFFSET;
+            float oy = (float) (face.y - origin.y) + face.dir.getStepY() * NORMAL_OFFSET;
+            float oz = (float) (face.z - origin.z) + face.dir.getStepZ() * NORMAL_OFFSET;
+            // Shaded by the way they face, as the blocks under them are.
+            float side = switch (face.dir) {
+                case UP -> 1.0F;
+                case DOWN -> 0.5F;
+                case NORTH, SOUTH -> 0.8F;
+                case WEST, EAST -> 0.6F;
+            };
+            byte light = unorm((0.28F + 0.72F * (face.light / 15.0F)) * side);
+            int across = face.tile % ScorchRenderer.Tiles.ACROSS;
+            int down = face.tile / ScorchRenderer.Tiles.ACROSS;
+            float[] all = face.corners;
+            for (int v = 0; v < all.length; v += 5) {
+                out.putFloat(ox + all[v]).putFloat(oy + all[v + 1]).putFloat(oz + all[v + 2]);
+                // In tiles: the shader knows how many there are. A hair inside its own, so the next one never shows.
+                out.putFloat(across + Math.clamp(all[v + 3], 0.002F, 0.998F)).putFloat(down + Math.clamp(all[v + 4], 0.002F, 0.998F));
+                out.put(light).put(light).put(light).put((byte) -1);
+            }
+        }
+        return out.flip();
+    }
+
+    /** The same for {@link ScorchRenderer#PACK_FORMAT}, whose shades are up to the pack. */
+    private static ByteBuffer packVertices(List<Face> faces, Vec3 origin, int rows) {
+        ByteBuffer out = ByteBuffer.allocateDirect(faces.size() * 4 * ScorchRenderer.PACK_FORMAT.getVertexSize()).order(ByteOrder.nativeOrder());
+        for (Face face : faces) {
+            Direction dir = face.dir;
+            float ox = (float) (face.x - origin.x) + dir.getStepX() * NORMAL_OFFSET;
+            float oy = (float) (face.y - origin.y) + dir.getStepY() * NORMAL_OFFSET;
+            float oz = (float) (face.z - origin.z) + dir.getStepZ() * NORMAL_OFFSET;
+            int across = face.tile % ScorchRenderer.Tiles.ACROSS;
+            int down = face.tile / ScorchRenderer.Tiles.ACROSS;
+            float[] all = face.corners;
+            // Which way the tile's pixels run across the face.
+            float[][] cube = FACE_CORNERS[dir.ordinal()];
+            for (int v = 0; v < all.length; v += 5) {
+                out.putFloat(ox + all[v]).putFloat(oy + all[v + 1]).putFloat(oz + all[v + 2]);
+                out.putFloat((across + Math.clamp(all[v + 3], 0.002F, 0.998F)) / ScorchRenderer.Tiles.ACROSS).putFloat((down + Math.clamp(all[v + 4], 0.002F, 0.998F)) / rows);
+                out.putInt(-1);
+                out.putInt(OverlayTexture.NO_OVERLAY);
+                out.putShort((short) (face.blockLight << 4)).putShort((short) (face.skyLight << 4));
+                out.put((byte) (dir.getStepX() * 127)).put((byte) (dir.getStepY() * 127)).put((byte) (dir.getStepZ() * 127)).put((byte) 0);
+                out.putFloat((across + (all[3] + all[13]) / 2.0F) / ScorchRenderer.Tiles.ACROSS).putFloat((down + (all[4] + all[14]) / 2.0F) / rows);
+                for (int axis = 0; axis < 3; axis++) {
+                    out.put((byte) ((cube[3][axis] - cube[0][axis]) * 127.0F));
+                }
+                out.put((byte) 127);
+            }
+        }
+        return out.flip();
+    }
+
+    private static byte unorm(float value) {
+        return (byte) Math.round(Math.clamp(value, 0.0F, 1.0F) * 255.0F);
+    }
+
+    private record Partial(BlockPos pos, BlockState state, List<AABB> boxes) {
+    }
+
+    /**
+     * Copies the blocks around the crater, then works out in the background how much soot and how many embers each part of
+     * their exposed surfaces holds: too much for one frame.
+     */
+    private static CompletableFuture<Baked> bake(ClientLevel level, Patch patch) {
+        Vec3 center = patch.center;
+        if (!level.hasChunkAt(BlockPos.containing(center))) {
+            return CompletableFuture.completedFuture(Baked.NOTHING);
+        }
+        float reach = reach(patch.radius);
+        double outer = reach * LONGEST_STREAK + 0.9;
+        int minX = Mth.floor(center.x - outer);
+        int maxX = Mth.floor(center.x + outer);
+        int minY = Math.max(level.getMinY(), Mth.floor(center.y - reach * 0.85F));
+        int maxY = Math.min(level.getMaxY(), Mth.floor(center.y + reach * 0.85F));
+        int minZ = Mth.floor(center.z - outer);
+        int maxZ = Mth.floor(center.z + outer);
+        if (maxY < minY) {
+            return CompletableFuture.completedFuture(Baked.NOTHING);
+        }
+
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        ScorchSight sight = new ScorchSight(minX, minY, minZ, maxX, maxY, maxZ);
+        List<Partial> partial = new ArrayList<>();
+        for (int bx = minX; bx <= maxX; bx++) {
+            for (int bz = minZ; bz <= maxZ; bz++) {
+                double dx = bx + 0.5 - center.x;
+                double dz = bz + 0.5 - center.z;
+                if (dx * dx + dz * dz > outer * outer) {
+                    continue;
+                }
+                for (int by = minY; by <= maxY; by++) {
+                    double dy = by + 0.5 - center.y;
+                    if (dx * dx + dy * dy + dz * dz > outer * outer) {
+                        continue;
+                    }
+                    BlockState state = level.getBlockState(pos.set(bx, by, bz));
+                    if (state.isAir()) {
+                        continue;
+                    }
+                    if (!state.getFluidState().isEmpty()) {
+                        sight.fluid(bx, by, bz);
+                    }
+                    if (state.isSolidRender()) {
+                        sight.wholeBlock(bx, by, bz);
+                    } else if (state.canOcclude() && state.getFluidState().isEmpty()) {
+                        // Slabs, stairs, paths, fences: opaque, but not a whole block. Glass, leaves and plants stay clean.
+                        VoxelShape shape = state.getShape(level, pos);
+                        if (shape.isEmpty()) {
+                            continue;
+                        }
+                        partial.add(new Partial(pos.immutable(), state, shape.toAabbs()));
+                        AABB box = shape.bounds();
+                        // Posts and other thin things let the blast around them.
+                        if (box.minX <= 0.07 && box.maxX >= 0.93 && box.minZ <= 0.07 && box.maxZ >= 0.93) {
+                            sight.block(bx, by, bz, Math.max(box.minY, 0.0), Math.min(box.maxY, 1.0));
+                        }
+                    }
+                }
+            }
+        }
+        // The patch can grow while this runs, so only what it is now goes along.
+        Blast blast = new Blast(center, patch.radius, reach, patch.seed);
+        return CompletableFuture.supplyAsync(() -> bakeFaces(sight, blast, partial, minX, minY, minZ, maxX, maxY, maxZ), Util.backgroundExecutor());
+    }
+
+    private record Blast(Vec3 center, float radius, float reach, int seed) {
+    }
+
+    private static Baked bakeFaces(ScorchSight sight, Blast blast, List<Partial> partial, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        sight.fireball(blast.center, blast.radius);
+        float reach = blast.reach;
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        int detail = reach > WIDE_REACH ? WIDE_DETAIL : DETAIL;
+        List<Face> built = new ArrayList<>();
+        Set<BlockPos> uneven = partial.stream().map(Partial::pos).collect(Collectors.toSet());
+        for (int bx = minX; bx <= maxX; bx++) {
+            for (int bz = minZ; bz <= maxZ; bz++) {
+                for (int by = minY; by <= maxY; by++) {
+                    if (sight.whole(bx, by, bz)) {
+                        pos.set(bx, by, bz);
+                        bakeBlock(sight, blast, pos, null, WHOLE_BLOCK, uneven, detail, built);
+                    }
+                }
+            }
+        }
+        for (Partial at : partial) {
+            bakeBlock(sight, blast, at.pos, at.state, at.boxes, uneven, detail, built);
+        }
+
+        if (built.size() > MAX_FACES) {
+            built.sort(Comparator.comparingDouble((Face face) -> face.peak).reversed());
+            built = new ArrayList<>(built.subList(0, MAX_FACES));
+        }
+        ScorchRenderer.Tiles tiles = new ScorchRenderer.Tiles(built.size());
+        for (int i = 0; i < built.size(); i++) {
+            Face face = built.get(i);
+            face.tile = i;
+            tiles.put(i, Objects.requireNonNull(face.pixels));
+            face.pixels = null;
+        }
+        return new Baked(built, tiles);
+    }
+
+    /** @param partial the block's state if it isn't a whole block */
+    private static void bakeBlock(ScorchSight sight, Blast blast, BlockPos at, @Nullable BlockState partial, List<AABB> boxes, Set<BlockPos> uneven, int detail,
+        List<Face> built) {
+        for (Direction dir : DIRECTIONS) {
+            if (dir == Direction.DOWN && at.getY() < blast.center.y - 0.5) {
+                continue;
+            }
+            int nx = at.getX() + dir.getStepX();
+            int ny = at.getY() + dir.getStepY();
+            int nz = at.getZ() + dir.getStepZ();
+            boolean covered = sight.whole(nx, ny, nz);
+            if (covered && partial == null || !sight.dry(nx, ny, nz)) {
+                continue;
+            }
+            for (AABB box : boxes) {
+                double side = dir.getAxisDirection() == Direction.AxisDirection.POSITIVE ? 1.0 - box.max(dir.getAxis()) : box.min(dir.getAxis());
+                boolean outside = side < 0.001;
+                if (outside && covered) {
+                    continue;
+                }
+                Face face = bakeFace(sight, blast, at, partial, box, boxes.size() == 1, dir, outside, uneven, detail);
+                if (face != null) {
+                    built.add(face);
+                }
+            }
+        }
+    }
+
+    /** @param alone whether this box is the whole of its block */
+    private static @Nullable Face bakeFace(ScorchSight sight, Blast blast, BlockPos at, @Nullable BlockState state, AABB box, boolean alone, Direction dir,
+        boolean outside, Set<BlockPos> uneven, int cells) {
+        float[][] corners = FACE_CORNERS[dir.ordinal()];
+        int across = cells + 1;
+        float[] places = new float[across * across * 3];
+        float[] soot = new float[across * across];
+        float[] heat = new float[across * across];
+        boolean any = false;
+        for (int i = 0; i < across; i++) {
+            for (int j = 0; j < across; j++) {
+                int v = i * across + j;
+                for (int axis = 0; axis < 3; axis++) {
+                    places[v * 3 + axis] = within(box, corners, axis, (float) i / cells, (float) j / cells);
+                }
+                soot[v] = orientationFactor(blast.center, at.getX() + places[v * 3], at.getY() + places[v * 3 + 1], at.getZ() + places[v * 3 + 2], dir);
+                any |= soot[v] > 0.0F;
+            }
+        }
+        if (!any) {
+            return null;
+        }
+        // Most faces are wholly in view or wholly hidden: only look closer at those with a shadow's edge on them.
+        int last = across - 1;
+        float first = see(sight, places, at, dir, 0);
+        boolean even = first == see(sight, places, at, dir, last) && first == see(sight, places, at, dir, last * across)
+            && first == see(sight, places, at, dir, across * across - 1) && first == see(sight, places, at, dir, (across * across) / 2);
+        if (even && first == 0.0F) {
+            return null;
+        }
+        float peak = 0.0F;
+        for (int v = 0; v < across * across; v++) {
+            float seen = even ? first : see(sight, places, at, dir, v);
+            // Eased, so the edge of a shadow looks round rather than stepped.
+            seen = seen * seen * (3.0F - 2.0F * seen) * soot[v];
+            soot[v] = 0.0F;
+            if (seen <= 0.0F) {
+                continue;
+            }
+            double wx = at.getX() + places[v * 3];
+            double wy = at.getY() + places[v * 3 + 1];
+            double wz = at.getZ() + places[v * 3 + 2];
+            soot[v] = cornerSoot(blast.center, blast.reach, blast.seed, wx, wy, wz) * seen;
+            heat[v] = cornerEmber(blast.center, blast.reach, blast.seed, wx, wy, wz) * seen;
+            peak = Math.max(peak, soot[v]);
+        }
+        if (peak < MIN_FACE_ALPHA) {
+            return null;
+        }
+
+        // Its tile covers the block's whole side, so on slabs and posts too the soot keeps to the pixels of the block.
+        int along = axis(corners[0], corners[3]);
+        int down = axis(corners[0], corners[1]);
+        float[] quad = new float[20];
+        for (int corner = 0; corner < 4; corner++) {
+            float a = corner >= 2 ? 1.0F : 0.0F;
+            float b = corner == 1 || corner == 2 ? 1.0F : 0.0F;
+            float[] place = {within(box, corners, 0, a, b), within(box, corners, 1, a, b), within(box, corners, 2, a, b)};
+            quad[corner * 5 + 3] = Math.abs(place[along] - corners[0][along]);
+            quad[corner * 5 + 4] = Math.abs(place[down] - corners[0][down]);
+            // As it floats a little off the block, it would leave a gap to the next face round the edge: reach out to meet it.
+            place[along] += overhang(sight, at, box, alone, uneven, along, corners[corner][along] > 0.5F);
+            place[down] += overhang(sight, at, box, alone, uneven, down, corners[corner][down] > 0.5F);
+            System.arraycopy(place, 0, quad, corner * 5, 3);
+        }
+
+        float a0 = quad[3];
+        float b0 = quad[4];
+        float aWide = Math.max(quad[13] - a0, 0.001F);
+        float bWide = Math.max(quad[14] - b0, 0.001F);
+        byte[] pixels = new byte[TILE * TILE * 4];
+        int[] warmth = new int[256];
+        float[] local = new float[3];
+        for (int row = 0; row < TILE; row++) {
+            for (int column = 0; column < TILE; column++) {
+                float s = (column + 0.5F) / TILE;
+                float t = (row + 0.5F) / TILE;
+                float a = Math.clamp((s - a0) / aWide, 0.0F, 1.0F) * cells;
+                float b = Math.clamp((t - b0) / bWide, 0.0F, 1.0F) * cells;
+                for (int axis = 0; axis < 3; axis++) {
+                    local[axis] = corners[0][axis] + (corners[3][axis] - corners[0][axis]) * s + (corners[1][axis] - corners[0][axis]) * t;
+                }
+                paint(pixels, (row * TILE + column) * 4, between(soot, cells, a, b), between(heat, cells, a, b),
+                    (at.getX() + local[0]) * TILE, (at.getY() + local[1]) * TILE, (at.getZ() + local[2]) * TILE, blast.seed);
+                warmth[pixels[(row * TILE + column) * 4 + 1] & 0xFF]++;
+            }
+        }
+        return new Face(at.getX(), at.getY(), at.getZ(), dir, state, outside, quad, peak, hottest(warmth), pixels);
+    }
+
+    /** How hot at least {@value #SMOKING_PIXELS} of a face's pixels are, by how many there are of each heat. */
+    static float hottest(int[] warmth) {
+        int found = 0;
+        for (int heat = 255; heat > 0; heat--) {
+            found += warmth[heat];
+            if (found >= SMOKING_PIXELS) {
+                return heat / 255.0F;
+            }
+        }
+        return 0.0F;
+    }
+
+    /**
+     * One pixel, as the shader takes it: how much soot, how hot, when it flickers, and which shade of soot.
+     *
+     * @param x its place in the world, in pixels
+     */
+    static void paint(byte[] pixels, int at, float soot, float heat, double x, double y, double z, int seed) {
+        if (soot <= 0.0F) {
+            return;
+        }
+        // Clumps of a few pixels, and single ones astray: the grain of the game's own dirt and stone.
+        int own = mixHash(Mth.floor(x), Mth.floor(y), Mth.floor(z) ^ seed);
+        float single = (own & 0xFF) / 127.5F - 1.0F;
+        float clump = valueNoise(x * 0.31, y * 0.31, z * 0.31, seed ^ 0x3C6EF372);
+        float grain = clump * 0.26F + single * 0.12F;
+        pixels[at] = unorm(soot + grain * Math.min(soot * 3.0F, 1.0F));
+        pixels[at + 3] = unorm(0.5F + clump * 0.35F + ((own >>> 8 & 0xFF) / 127.5F - 1.0F) * 0.25F);
+        if (heat > 0.0F) {
+            // Veins, as in magma: where the noise crosses zero, in patches.
+            float vein = 1.0F - Math.abs(valueNoise(x * 0.17, y * 0.17, z * 0.17, seed ^ 0x517CC1B7)) * 3.2F;
+            float patch = 0.5F + 0.5F * valueNoise(x * 0.055, y * 0.055, z * 0.055, seed ^ 0x1F83D9AB);
+            pixels[at + 1] = unorm((vein + single * 0.14F) * Math.min(heat * 1.25F, 1.0F) * (0.35F + 0.75F * patch));
+            pixels[at + 2] = (byte) (own >>> 16);
+        }
+    }
+
+    /** A place on one side of a box: from corner 0, a runs toward corner 3 and b toward corner 1. */
+    private static float within(AABB box, float[][] corners, int axis, float a, float b) {
+        Direction.Axis along = axis == 0 ? Direction.Axis.X : axis == 1 ? Direction.Axis.Y : Direction.Axis.Z;
+        float share = corners[0][axis] + (corners[3][axis] - corners[0][axis]) * a + (corners[1][axis] - corners[0][axis]) * b;
+        return (float) Mth.lerp(share, box.min(along), box.max(along));
+    }
+
+    /** The axis two neighbouring corners differ in. */
+    private static int axis(float[] from, float[] to) {
+        return from[0] != to[0] ? 0 : from[1] != to[1] ? 1 : 2;
+    }
+
+    /** How far a face goes past this side of its box: as far as faces float, if there is nothing there. */
+    static float overhang(ScorchSight sight, BlockPos at, AABB box, boolean alone, Set<BlockPos> uneven, int axis, boolean positive) {
+        Direction.Axis along = axis == 0 ? Direction.Axis.X : axis == 1 ? Direction.Axis.Y : Direction.Axis.Z;
+        boolean onBorder = positive ? box.max(along) > 0.999 : box.min(along) < 0.001;
+        BlockPos next = at.relative(along, positive ? 1 : -1);
+        boolean open = onBorder ? !sight.whole(next.getX(), next.getY(), next.getZ()) && !uneven.contains(next) : alone;
+        return !open ? 0.0F : positive ? NORMAL_OFFSET : -NORMAL_OFFSET;
+    }
+
+    private static float between(float[] values, int cells, float a, float b) {
+        int i = Math.min((int) a, cells - 1);
+        int j = Math.min((int) b, cells - 1);
+        int v = i * (cells + 1) + j;
+        return Mth.lerp(a - i, Mth.lerp(b - j, values[v], values[v + 1]), Mth.lerp(b - j, values[v + cells + 1], values[v + cells + 2]));
+    }
+
+    private static float see(ScorchSight sight, float[] places, BlockPos at, Direction dir, int place) {
+        int v = place * 3;
+        return sight.exposure(at.getX() + places[v] + dir.getStepX() * 0.06, at.getY() + places[v + 1] + dir.getStepY() * 0.06,
+            at.getZ() + places[v + 2] + dir.getStepZ() * 0.06);
+    }
+
+    /**
+     * How exposed a face's orientation is to the blast. Faces turned toward the blast get full scorch; top faces across
+     * the crater rim also receive full falling soot; backs of walls stay clean.
+     */
+    static float orientationFactor(Vec3 center, double fx, double fy, double fz, Direction dir) {
+        double dx = fx - center.x;
+        double dy = fy - center.y;
+        double dz = fz - center.z;
+        double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist < 0.25) {
+            return 1.0F;
+        }
+        double facing = -(dx * dir.getStepX() + dy * dir.getStepY() + dz * dir.getStepZ()) / dist;
+        if (dir == Direction.UP) {
+            // Soot settles heavily onto flat ground around the rim even when level with or slightly above the blast centre.
+            return (float) Math.clamp((facing + 0.85) / 0.75, 0.0, 1.0);
+        }
+        return (float) Math.clamp((facing + 0.35) / 0.5, 0.0, 1.0);
+    }
+
+    /**
+     * How far the blast threw soot in the direction of a point, -1 to 1: long tongues with short gaps between. Taken from
+     * the direction alone, so each streak runs straight out from the blast, across the ground and up what it meets.
+     */
+    static float streak(Vec3 center, float reach, int seed, double vx, double vy, double vz) {
+        double dx = vx - center.x;
+        // Flattened, so the ground's own height doesn't bend them near the middle.
+        double dy = (vy - center.y) * 0.5;
+        double dz = vz - center.z;
+        double length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (length < 0.25) {
+            return 0.0F;
+        }
+        // More of them around a wider mark, so they stay about as wide in blocks.
+        double count = Math.clamp(reach * 0.36, 2.6, 6.5) / length;
+        float broad = valueNoise(dx * count, dy * count, dz * count, seed ^ 0x2C1B3C6D);
+        float fine = valueNoise(dx * count * 2.3, dy * count * 2.3, dz * count * 2.3, seed ^ 0x6A09E667);
+        return Math.clamp((broad * 0.65F + fine * 0.5F) * 1.5F, -1.0F, 1.0F);
+    }
+
+    /**
+     * Soot at a point (the same for every face that shares it, so there are no seams): solid in the middle, breaking up
+     * into streaks toward the rim.
+     */
+    static float cornerSoot(Vec3 center, float reach, int seed, double vx, double vy, double vz) {
+        double dx = vx - center.x;
+        double dy = (vy - center.y) * 1.05;
+        double dz = vz - center.z;
+        double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist >= reach * LONGEST_STREAK) {
+            return 0.0F;
+        }
+        float streak = streak(center, reach, seed, vx, vy, vz);
+        float terrain = valueNoise(vx * 0.40, vy * 0.40, vz * 0.40, seed);
+        float warp = Math.min(0.88F + 0.14F * terrain + 0.16F * streak, LONGEST_STREAK);
+        float u = (float) Math.clamp(1.0 - dist / Math.max(reach * warp, 0.5), 0.0, 1.0);
+        if (u <= 0.0F) {
+            return 0.0F;
+        }
+        float out = Math.clamp((float) (dist / reach - 0.25) / 0.45F, 0.0F, 1.0F);
+        float gaps = 1.0F - out * 0.35F * (0.5F - 0.5F * streak);
+        return (float) Math.pow(u, 0.72) * MAX_SOOT_ALPHA * gaps;
+    }
+
+    /** Hotter inner-core ember intensity at a point: concentrated inside the crater bowl, 0 on the outer rim. */
+    static float cornerEmber(Vec3 center, float reach, int seed, double vx, double vy, double vz) {
+        double dist = Heat.distance(center, vx, vy, vz);
+        // Past the furthest the warp below can take them.
+        if (dist >= reach * 0.8) {
+            return 0.0F;
+        }
+        float warp = 1.0F + 0.14F * valueNoise(vx * 0.55, vy * 0.55, vz * 0.55, seed ^ 0x517CC1B7) + 0.10F * streak(center, reach, seed, vx, vy, vz);
+        return Heat.at((float) (dist / Math.max(reach * warp, 0.5)));
+    }
+
+    /** Outer scorch radius in blocks: covers the crater bowl plus a clearly visible charred rim on surrounding ground. */
+    static float reach(float radius) {
+        return Heat.reach(radius);
+    }
+
+    static int holdDuration(float radius) {
+        return Math.clamp(Math.round(240.0F + radius * 28.0F), 240, 600);
+    }
+
+    static int fadeDuration(float radius) {
+        return Math.clamp(Math.round(420.0F + radius * 32.0F), 420, 900);
+    }
+
+    /** Deep charcoal tinted subtly toward the blast profile's smoke colour. */
+    static int sootColor(BlastProfile profile) {
+        return BlastEffects.mix(0x0E0C0B, profile.smoke().color(), 0.16F);
+    }
+
+    /** Bright, saturated glowing ember colour derived from the profile's fire glow colour. */
+    static int emberColor(BlastProfile profile) {
+        int glow = profile.fire().glow();
+        float r = (glow >> 16 & 0xFF) / 255.0F;
+        float g = (glow >> 8 & 0xFF) / 255.0F;
+        float b = (glow & 0xFF) / 255.0F;
+        float peak = Math.max(r, Math.max(g, b));
+        if (peak < 0.01F) {
+            return 0xFF6A20;
+        }
+        // The weakest of the three goes down most, which turns the muted glow of smoke into the clear colour of fire.
+        float least = Math.min(r, Math.min(g, b));
+        int cr = deepened(r, least, peak);
+        int cg = deepened(g, least, peak);
+        int cb = deepened(b, least, peak);
+        return cr << 16 | cg << 8 | cb;
+    }
+
+    private static int deepened(float channel, float least, float peak) {
+        return Math.clamp(Math.round((float) Math.pow(channel / peak, channel == least ? 2.5 : 1.25) * 255.0F), 0, 255);
+    }
+
+    static Heat heat(BlastProfile profile) {
+        return Heat.of(profile.fire().burn(), profile.fire().amount(), profile.embers().amount());
+    }
+
+    /** Smooth 3D value noise in [-1, 1] for irregular scorch boundaries. */
+    static float valueNoise(double x, double y, double z, int seed) {
+        int ix = Mth.floor(x);
+        int iy = Mth.floor(y);
+        int iz = Mth.floor(z);
+        float fx = (float) (x - ix);
+        float fy = (float) (y - iy);
+        float fz = (float) (z - iz);
+        fx = fx * fx * (3.0F - 2.0F * fx);
+        fy = fy * fy * (3.0F - 2.0F * fy);
+        fz = fz * fz * (3.0F - 2.0F * fz);
+        float c000 = lattice(ix, iy, iz, seed);
+        float c100 = lattice(ix + 1, iy, iz, seed);
+        float c010 = lattice(ix, iy + 1, iz, seed);
+        float c110 = lattice(ix + 1, iy + 1, iz, seed);
+        float c001 = lattice(ix, iy, iz + 1, seed);
+        float c101 = lattice(ix + 1, iy, iz + 1, seed);
+        float c011 = lattice(ix, iy + 1, iz + 1, seed);
+        float c111 = lattice(ix + 1, iy + 1, iz + 1, seed);
+        float x00 = Mth.lerp(fx, c000, c100);
+        float x10 = Mth.lerp(fx, c010, c110);
+        float x01 = Mth.lerp(fx, c001, c101);
+        float x11 = Mth.lerp(fx, c011, c111);
+        float y0 = Mth.lerp(fy, x00, x10);
+        float y1 = Mth.lerp(fy, x01, x11);
+        return Mth.lerp(fz, y0, y1);
+    }
+
+    private static float lattice(int x, int y, int z, int seed) {
+        int h = mixHash(x, y, z ^ seed);
+        return ((h & 0xFFFF) / 32767.5F) - 1.0F;
+    }
+
+    private static int mixHash(int x, int y, int z) {
+        int h = x * 374761393 + y * 668265263 + z * 1274126177;
+        h = (h ^ (h >>> 13)) * 1274126177;
+        return h ^ (h >>> 16);
+    }
+
+    private static double cube(float v) {
+        return (double) v * v * v;
+    }
+
+    private static AABB boundsFor(Vec3 center, float reach) {
+        double r = reach + 2.0;
+        return new AABB(center.x - r, center.y - r, center.z - r, center.x + r, center.y + r, center.z + r);
+    }
+
+    private record State(List<ScorchRenderer.Submit> patches) implements ParticleGroupRenderState {
+        @Override
+        public void submit(SubmitNodeCollector collector, CameraRenderState camera) {
+            // With the game's other translucent shapes, before the particles.
+            if (collector.order(0) instanceof SubmitNodeCollection features) {
+                this.patches.forEach(features.translucentCustomGeometry::submit);
+            }
+        }
+    }
+
+    /** Called with the particles ({@code ParticleEngineMixin}). */
+    public static void extract(ParticlesRenderState particles, Frustum frustum, Camera camera, float partialTick) {
+        if (PATCHES.isEmpty() || !BoomConfig.get().enabled || !BoomConfig.get().scorchedGround) {
+            return;
+        }
+        Vec3 eye = camera.position();
+        boolean forPack = IrisCompat.drawsScorch();
+        List<ScorchRenderer.Submit> drawn = new ArrayList<>(PATCHES.size());
+        ClientLevel level = Minecraft.getInstance().level;
+        for (Patch patch : PATCHES) {
+            // As soon as it is ready, not only on the next tick.
+            if (level != null && patch.baking != null && patch.baking.isDone()) {
+                adopt(level, patch);
+            }
+            if (patch.faces.isEmpty() || !frustum.isVisible(patch.bounds)) {
+                continue;
+            }
+            if (patch.forPack != forPack) {
+                patch.forPack = forPack;
+                patch.send();
+            }
+            float time = patch.age + partialTick;
+            float left = patch.sootLeft(time);
+            if (left > 0.01F) {
+                drawn.add(new ScorchRenderer.Submit(patch.mesh, patch.origin.subtract(eye).toVector3f(), color(patch.sootColor, left),
+                    color(patch.emberColor, patch.hasActiveEmbers(time) ? patch.heat.strength() : 0.0F), time, patch.emberTicks));
+            }
+        }
+        if (!drawn.isEmpty()) {
+            particles.add(new State(drawn));
+        }
+    }
+
+    private static Vector4f color(int rgb, float alpha) {
+        return new Vector4f((rgb >> 16 & 0xFF) / 255.0F, (rgb >> 8 & 0xFF) / 255.0F, (rgb & 0xFF) / 255.0F, alpha);
+    }
+
+    static int patchCount() {
+        return PATCHES.size();
+    }
+}

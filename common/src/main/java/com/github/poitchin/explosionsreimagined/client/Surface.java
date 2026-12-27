@@ -20,7 +20,7 @@ import net.minecraft.world.phys.Vec3;
 final class Surface {
     /** The water's pull on spray, per tick: close to debris gravity so water feels heavy rather than floaty. */
     static final double GRAVITY = 0.065;
-    private static final double PLUME_DRAG = 0.985;
+    static final double PLUME_DRAG = 0.985;
     private static final int MAX_DUE = 24;
 
     private enum Part {

@@ -6,7 +6,6 @@ import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.particle.ParticleEngine;
-import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
@@ -29,7 +28,7 @@ final class GroundDust {
     private static final int MAX_WAVES = 4;
     private static final float MAX_REACH = 120.0F;
     private static final double MAX_VIEW = 150.0;
-    private static final double MIN_FALLOFF = 0.06;
+    private static final double MIN_FALLOFF = 0.09;
     private static final BlockPos.MutableBlockPos POS = new BlockPos.MutableBlockPos();
 
     private static final class Wave {
@@ -64,19 +63,32 @@ final class GroundDust {
      */
     private static final class DustPuff extends PuffParticle {
         private final int minFrame;
+        private final float ageOffset;
 
         DustPuff(ClientLevel level, double x, double y, double z, double xd, double yd, double zd, int lifetime,
-            float startSize, float endSize, float growth, double drag, double gravity, int color, int minFrame) {
-            super(level, x, y, z, xd, yd, zd, lifetime, startSize, endSize, growth, drag, -gravity, color);
+            float startSize, float endSize, float growth, double drag, double gravity, int color, int minFrame, float elapsed) {
+            super(level,
+                x + xd * elapsed,
+                y + (yd - 0.5 * gravity * elapsed) * elapsed,
+                z + zd * elapsed,
+                xd * Math.pow(drag, elapsed),
+                (yd - gravity * elapsed) * Math.pow(drag, elapsed),
+                zd * Math.pow(drag, elapsed),
+                lifetime, startSize, endSize, growth, drag, -gravity, color);
             this.minFrame = Math.clamp(minFrame, 0, Sprites.FRAMES - 1);
-            this.setSprite(this.sprite(this.variant, 0));
+            this.ageOffset = elapsed;
+            this.resetSprite();
         }
 
         @Override
-        protected TextureAtlasSprite sprite(int variant, int frame) {
+        protected int smokeFrame(float worn) {
             int span = Sprites.FRAMES - this.minFrame;
-            int step = this.minFrame + Math.min(this.age * span / Math.max(this.lifetime, 1), span - 1);
-            return Sprites.puff(variant, step);
+            return this.minFrame + Math.min((int) ((this.age + this.ageOffset) * span / Math.max(this.lifetime, 1)), span - 1);
+        }
+
+        @Override
+        public float getQuadSize(float partialTick) {
+            return super.getQuadSize(partialTick + this.ageOffset);
         }
     }
 
@@ -91,24 +103,41 @@ final class GroundDust {
 
     /** Schedules a ground-dust wave for a blast, if it is close enough to dry ground and dust is enabled. */
     static void add(Boom boom, float amount) {
-        Ground ground = boom.ground();
-        if (ground == null || amount <= 0.0F || Water.dry(boom.water()) <= 0.2F || WAVES.size() >= MAX_WAVES) {
-            return;
+        Wave wave = WAVES.size() < MAX_WAVES ? wave(boom, amount) : null;
+        if (wave != null) {
+            WAVES.add(wave);
         }
-        float waveReach = boom.radius() * 5.5F * boom.profile().shockwave().reach();
-        float dustReach = reach(boom.radius(), boom.profile().shockwave().reach());
-        if (dustReach <= boom.radius() * 0.9F) {
-            return;
-        }
-        WAVES.add(new Wave(boom.center(), boom.radius(), waveReach, dustReach, ground.y(), Math.min(amount, 2.0F)));
     }
 
     /** A chain's own ground-dust wave, taking precedence over individual blasts if the queue is full. */
     static void surge(Boom boom, float amount) {
+        Wave wave = wave(boom, amount);
+        if (wave == null) {
+            return;
+        }
         if (WAVES.size() >= MAX_WAVES) {
             WAVES.removeFirst();
         }
-        add(boom, amount);
+        WAVES.add(wave);
+    }
+
+    /** How many waves are rolling out now. */
+    static int count() {
+        return WAVES.size();
+    }
+
+    private static @Nullable Wave wave(Boom boom, float amount) {
+        Ground ground = boom.ground();
+        amount *= boom.nearGround();
+        if (ground == null || amount <= 0.01F || Water.dry(boom.water()) <= 0.2F) {
+            return null;
+        }
+        float waveReach = waveReach(boom);
+        float dustReach = reach(boom.radius(), boom.profile().shockwave().reach());
+        if (dustReach <= boom.radius() * 0.9F) {
+            return null;
+        }
+        return new Wave(boom.center(), boom.radius(), waveReach, dustReach, ground.y(), Math.min(amount, 2.0F));
     }
 
     static void tick(Minecraft minecraft, ClientLevel level) {
@@ -134,7 +163,12 @@ final class GroundDust {
         return Math.clamp(Math.round(TICKS * (float) Math.pow(reach / 22.0F, 0.65)), TICKS, 36);
     }
 
-    /** Fast at first, then slowing to {@code reach} over {@code ticks}; shared with {@link Shockwave}. */
+    /** How far out the wave of a blast in the open air goes, in blocks; shared with {@link Shockwave}. */
+    static float waveReach(Boom boom) {
+        return boom.radius() * 5.5F * boom.profile().shockwave().reach();
+    }
+
+    /** Fast at first, then slowing to {@code reach} over {@code ticks}; shared with {@link Shockwave} and {@link Ripple}. */
     static float radiusAt(float reach, float age, int ticks) {
         float left = 1.0F - Math.clamp(age / ticks, 0.0F, 1.0F);
         return reach * (1.0F - left * left);
@@ -191,6 +225,11 @@ final class GroundDust {
         return BlastEffects.mix(mapColor, 0xE6DFD5, 0.3F);
     }
 
+    /** How many ticks ago (0..1) the blast front passed {@code horiz} inside this tick's {@code [prev, now]} sweep. */
+    static float subTick(double horiz, float prev, float now) {
+        return (float) Math.clamp((now - horiz) / Math.max(now - prev, 1.0E-4F), 0.0, 1.0);
+    }
+
     private static void sweep(ParticleEngine engine, ClientLevel level, Vec3 eye, Wave wave) {
         float prev = radiusAt(wave.waveReach, wave.age - 1, wave.ticks);
         float now = Math.min(radiusAt(wave.waveReach, wave.age, wave.ticks), wave.dustReach);
@@ -210,23 +249,28 @@ final class GroundDust {
         float pace = Mth.sqrt((float) TICKS / wave.ticks);
         // Wider rings have much larger circumference, so add spots as the front moves out to keep a continuous curtain.
         float perimeter = Math.clamp(mid / 12.0F, 1.0F, 3.0F);
+        // Scale down when a tick's band is clipped by inner/dustReach so the first clipped band doesn't bunch into a ring.
+        float bandShare = Math.min((now - inner) / Math.max(now - prev, 0.1F), 1.0F);
         int spots = Math.min(BlastEffects.count(random, (18.0F + 38.0F * midFalloff) * Mth.sqrt(Math.max(scale, 0.25F))
-            * Math.min(wave.amount, 1.8F) * pace * perimeter), 130);
+            * Math.min(wave.amount, 1.8F) * pace * perimeter * bandShare), 130);
         if (spots <= 0) {
             return;
         }
         double originY = wave.center.y + Math.min(1.0 + wave.radius * 0.22, 3.5);
+        double innerSq = (double) inner * inner;
+        double nowSq = (double) now * now;
         for (int i = 0; i < spots; i++) {
             double angle = Math.PI * 2.0 * (i + random.nextDouble()) / spots;
             double dirX = Math.cos(angle);
             double dirZ = Math.sin(angle);
-            double horiz = Mth.lerp(Math.sqrt(random.nextDouble()), inner, now);
+            // Area-uniform across the swept annulus, with sub-tick pre-advance so consecutive ticks form a seamless ramp.
+            double horiz = Math.sqrt(Mth.lerp(random.nextDouble(), innerSq, nowSq));
             double x = wave.center.x + dirX * horiz;
             double z = wave.center.z + dirZ * horiz;
             if (eye.distanceToSqr(x, wave.ground, z) > MAX_VIEW * MAX_VIEW) {
                 continue;
             }
-            SurfaceHit surface = surface(level, x, z, wave.center.y, horiz);
+            SurfaceHit surface = surface(level, x, z, Math.min(wave.center.y, wave.ground), horiz);
             if (surface == null || surface.looseness <= 0.0F) {
                 continue;
             }
@@ -238,51 +282,55 @@ final class GroundDust {
             if (hit < MIN_FALLOFF) {
                 continue;
             }
-            lift(engine, level, random, x, surface.top, z, dirX, dirZ, hit, sizeScale, flingScale, surface.color);
+            // Gently widen outer wisps per-puff on big blasts without leaving discrete per-tick size steps or chunky lumps.
+            float spread = wave.radius > 6.0F ? (float) Math.clamp(1.0 + (horiz - 14.0) / 70.0, 1.0, 1.45) : 1.0F;
+            float elapsed = subTick(horiz, prev, now);
+            lift(engine, level, random, x, surface.top, z, dirX, dirZ, hit, sizeScale, flingScale, spread, elapsed, surface.color);
         }
     }
 
-    /** Lifts a ragged dust wisp (and a wider low companion near the blast) tangentially along the wave front. */
+    /** Lifts a ragged dust wisp (and a low companion offset radially and tangentially) as the blast front passes. */
     private static void lift(ParticleEngine engine, ClientLevel level, RandomSource random, double x, double top, double z,
-        double dirX, double dirZ, float hit, float sizeScale, float flingScale, int color) {
+        double dirX, double dirZ, float hit, float sizeScale, float flingScale, float spread, float elapsed, int color) {
         float strength = Math.min(hit, 1.35F);
         float fling = (0.30F + 1.05F * strength) * flingScale;
-        float body = sizeScale * (0.42F + 0.58F * Math.min(strength, 1.0F));
-        // Outer dust starts more broken-up so it reads as airy mist rather than solid clay balls.
+        float body = sizeScale * (0.42F + 0.58F * Math.min(strength, 1.0F)) * spread;
+        // Start slightly frayed so lifted terrain dust reads as airy wisps rather than solid clumps.
         int minFrame = strength > 0.55F ? 1 : strength > 0.25F ? 2 : 3;
 
-        // Primary flung-up puff: kicked upward off the ground, rolling slightly outward and settling back down.
-        double out = (0.08 + random.nextDouble() * 0.09) * fling;
-        double up = (0.22 + random.nextDouble() * 0.24) * fling;
+        // Primary flung-up puff: kicked upward off the ground, rolling outward and settling back down.
+        double out = (0.08 + random.nextDouble() * 0.09) * fling * (1.0 + 0.25 * (spread - 1.0));
+        double up = (0.22 + random.nextDouble() * 0.24) * fling / Math.sqrt(spread);
         float start = (0.22F + random.nextFloat() * 0.10F) * body;
         float end = (0.72F + random.nextFloat() * 0.36F) * body;
         int life = (int) ((15 + random.nextInt(11)) * (0.7F + 0.5F * Math.min(strength, 1.0F)));
         engine.add(new DustPuff(level, x, top + 0.12, z,
             dirX * out + (random.nextDouble() - 0.5) * 0.04, up, dirZ * out + (random.nextDouble() - 0.5) * 0.04,
-            life, start, end, 0.20F, 0.88, 0.014, color, minFrame));
+            life, start, end, 0.20F, 0.88, 0.014, color, minFrame, elapsed));
 
-        // Stronger inner/mid wave also lifts a broader low puff offset sideways along the front so the curtain connects.
-        if (strength > 0.25F) {
-            double side = (random.nextDouble() - 0.5) * 1.4 * sizeScale;
-            double sx = x - dirZ * side;
-            double sz = z + dirX * side;
+        // Stronger inner/mid wave also lifts a broader low companion offset both sideways and radially to avoid tracing rings.
+        if (strength > 0.16F) {
+            double side = (random.nextDouble() - 0.5) * 1.6 * sizeScale;
+            double radial = (random.nextDouble() - 0.5) * 1.8 * sizeScale;
+            double sx = x - dirZ * side + dirX * radial;
+            double sz = z + dirX * side + dirZ * radial;
             if (Solids.at(level, sx, top - 0.25, sz) && !Solids.blocks(level, sx, top + 0.15, sz, Solids.Medium.AIR)) {
-                double lowOut = (0.10 + random.nextDouble() * 0.08) * fling;
-                double lowUp = (0.11 + random.nextDouble() * 0.11) * fling;
+                double lowOut = (0.10 + random.nextDouble() * 0.08) * fling * (1.0 + 0.25 * (spread - 1.0));
+                double lowUp = (0.11 + random.nextDouble() * 0.11) * fling / Math.sqrt(spread);
                 float lowStart = (0.28F + random.nextFloat() * 0.10F) * body;
                 float lowEnd = (0.82F + random.nextFloat() * 0.34F) * body;
                 engine.add(new DustPuff(level, sx, top + 0.10, sz,
                     dirX * lowOut, lowUp, dirZ * lowOut,
-                    life + 2 + random.nextInt(6), lowStart, lowEnd, 0.18F, 0.87, 0.008, color, minFrame + 1));
+                    life + 2 + random.nextInt(6), lowStart, lowEnd, 0.18F, 0.87, 0.008, color, Math.min(minFrame + 1, 3), elapsed));
             }
         }
     }
 
-    /** Finds the dry solid ground surface at {@code (x, z)} near the blast's height, climbing slopes or stepping down hills. */
-    private static @Nullable SurfaceHit surface(ClientLevel level, double x, double z, double blastY, double horiz) {
+    /** Finds the dry solid ground surface at {@code (x, z)} near the height of the ground under the blast, climbing slopes or stepping down hills. */
+    private static @Nullable SurfaceHit surface(ClientLevel level, double x, double z, double groundY, double horiz) {
         int bx = Mth.floor(x);
         int bz = Mth.floor(z);
-        int startY = Mth.floor(blastY) + 1;
+        int startY = Mth.floor(groundY) + 1;
         if (!level.hasChunkAt(POS.set(bx, startY, bz))) {
             return null;
         }
@@ -325,7 +373,7 @@ final class GroundDust {
                 return null;
             }
             POS.set(bx, snowCover ? y + 1 : y, bz);
-            int mapColor = material.getMapColor(level, POS).col;
+            int mapColor = Ground.dust(level, POS, material);
             boolean snowy = snowCover || material.is(BlockTags.SNOW)
                 || material.getSoundType() == SoundType.SNOW || material.getSoundType() == SoundType.POWDER_SNOW;
             boolean grassy = !snowy && (material.is(Blocks.GRASS_BLOCK)
