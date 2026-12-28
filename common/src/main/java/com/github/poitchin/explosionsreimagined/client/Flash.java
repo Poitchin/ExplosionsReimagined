@@ -77,6 +77,21 @@ public final class Flash {
         }
     }
 
+    /**
+     * What a colour adds to the picture at some strength: the colour at its brightest, with how dark it is taken off the
+     * strength instead. Added up it is the same light, but shader packs know a lightning bolt by its dim colour and paint
+     * it solid, so a dim flash under water would be a pale disc.
+     */
+    record Light(float red, float green, float blue, float strength) {
+        static Light of(int color, float strength) {
+            int red = color >> 16 & 0xFF;
+            int green = color >> 8 & 0xFF;
+            int blue = color & 0xFF;
+            float brightest = Math.max(Math.max(red, green), Math.max(blue, 1));
+            return new Light(red / brightest, green / brightest, blue / brightest, strength * brightest / 255.0F);
+        }
+    }
+
     private static final List<Glow> GLOWS = new ArrayList<>();
 
     private Flash() {
@@ -125,28 +140,28 @@ public final class Flash {
                 pose.translate(glow.x, glow.y, glow.z);
                 pose.rotate(glow.facing);
                 pose.scale(glow.size, glow.size, glow.size);
-                SubmitNodeCollector.CustomGeometryRenderer disc = (last, buffer) -> disc(last, buffer, glow.strength, glow.color);
+                SubmitNodeCollector.CustomGeometryRenderer disc = (last, buffer) -> disc(last, buffer, Light.of(glow.color, glow.strength));
                 submitAfterTerrain(collector, pose, TYPE, disc);
                 pose.popPose();
             }
         }
 
-        private static void disc(PoseStack.Pose pose, VertexConsumer buffer, float strength, int color) {
+        private static void disc(PoseStack.Pose pose, VertexConsumer buffer, Light light) {
             for (int ring = 0; ring < RINGS.length - 1; ring++) {
                 for (int i = 0; i < SEGMENTS; i++) {
                     float from = Mth.TWO_PI * i / SEGMENTS;
                     float to = Mth.TWO_PI * (i + 1) / SEGMENTS;
-                    vertex(pose, buffer, from, ring, strength, color);
-                    vertex(pose, buffer, from, ring + 1, strength, color);
-                    vertex(pose, buffer, to, ring + 1, strength, color);
-                    vertex(pose, buffer, to, ring, strength, color);
+                    vertex(pose, buffer, from, ring, light);
+                    vertex(pose, buffer, from, ring + 1, light);
+                    vertex(pose, buffer, to, ring + 1, light);
+                    vertex(pose, buffer, to, ring, light);
                 }
             }
         }
 
-        private static void vertex(PoseStack.Pose pose, VertexConsumer buffer, float angle, int ring, float strength, int color) {
+        private static void vertex(PoseStack.Pose pose, VertexConsumer buffer, float angle, int ring, Light light) {
             buffer.addVertex(pose.pose(), Mth.cos(angle) * RINGS[ring], Mth.sin(angle) * RINGS[ring], 0.0F)
-                .setColor((color >> 16 & 0xFF) / 255.0F, (color >> 8 & 0xFF) / 255.0F, (color & 0xFF) / 255.0F, BRIGHTNESS[ring] * strength);
+                .setColor(light.red, light.green, light.blue, BRIGHTNESS[ring] * light.strength);
         }
     }
 
