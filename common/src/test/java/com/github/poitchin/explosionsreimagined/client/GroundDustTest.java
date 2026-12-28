@@ -106,4 +106,15 @@ class GroundDustTest {
         assertEquals(0.5F, GroundDust.subTick(23.0, 20.0F, 26.0F), 1.0E-6F);
         assertEquals(0.0F, GroundDust.subTick(26.0, 20.0F, 26.0F), 1.0E-6F);
     }
+
+    @Test
+    void launchedDustFrameStaysContinuousAcrossTickBoundary() {
+        for (int minFrame : new int[] {1, 2, 3}) {
+            // Freshly launched puff at the outer edge (age = 1 after launch, elapsed = 0) starts at minFrame.
+            assertEquals(minFrame, GroundDust.dustFrame(1, 0.0F, 15, minFrame));
+            // A puff launched on the next tick at the shared boundary (age = 1, elapsed = 1) matches the prior tick's outer puff (age = 2, elapsed = 0).
+            assertEquals(GroundDust.dustFrame(2, 0.0F, 15, minFrame), GroundDust.dustFrame(1, 1.0F, 15, minFrame));
+            assertEquals(Sprites.FRAMES - 1, GroundDust.dustFrame(15, 0.9F, 15, minFrame));
+        }
+    }
 }

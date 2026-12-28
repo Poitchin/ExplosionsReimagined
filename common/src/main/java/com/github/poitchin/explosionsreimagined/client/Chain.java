@@ -68,6 +68,7 @@ final class Chain {
     private boolean surgedAudio;
     private boolean surgedOpen;
     private boolean surgedWet;
+    private boolean surgedScorch;
     private boolean surgedBurstCloud;
 
     private Chain(Vec3 center, BlastProfile profile, double floor) {
@@ -270,6 +271,11 @@ final class Chain {
         return this.surgedWet;
     }
 
+    /** Whether a multi-blast surge already counted this chain's scorch volume on this tick. */
+    boolean surgedScorch() {
+        return this.surgedScorch;
+    }
+
     /** Whether a mushroom cloud is rising over it. */
     boolean hasCloud() {
         return this.cloud != null;
@@ -287,6 +293,7 @@ final class Chain {
             chain.surgedAudio = false;
             chain.surgedOpen = false;
             chain.surgedWet = false;
+            chain.surgedScorch = false;
             chain.surgedBurstCloud = false;
             chain.age++;
             if (chain.cloud != null) {
@@ -324,6 +331,7 @@ final class Chain {
         this.surged = true;
         this.surgedOpen = rising != null;
         this.surgedWet = water != null;
+        this.surgedScorch = water == null && this.count > 1;
         // Sustained underwater chains raise a WaterColumn that keeps climbing while blasts continue;
         // single big underwater blasts use the scaled-up Surface spray plume directly for crisp ballistic water.
         if (water != null && this.count > 1 && !water.capped() && water.depth() < size * 1.5F && this.column == null && BoomConfig.get().mushroomClouds) {

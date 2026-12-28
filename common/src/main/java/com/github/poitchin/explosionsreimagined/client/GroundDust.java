@@ -82,14 +82,19 @@ final class GroundDust {
 
         @Override
         protected int smokeFrame(float worn) {
-            int span = Sprites.FRAMES - this.minFrame;
-            return this.minFrame + Math.min((int) ((this.age + this.ageOffset) * span / Math.max(this.lifetime, 1)), span - 1);
+            return dustFrame(this.age, this.ageOffset, this.lifetime, this.minFrame);
         }
 
         @Override
         public float getQuadSize(float partialTick) {
-            return super.getQuadSize(partialTick + this.ageOffset);
+            return super.getQuadSize(partialTick + this.ageOffset - (this.age > 0 ? 1.0F : 0.0F));
         }
+    }
+
+    /** Sprite frame for a launched {@link DustPuff}, subtracting the tick {@link BlastEffects#launch} consumed. */
+    static int dustFrame(int age, float elapsed, int lifetime, int minFrame) {
+        int span = Sprites.FRAMES - minFrame;
+        return minFrame + Math.min((int) ((Math.max(age - 1, 0) + elapsed) * span / Math.max(lifetime, 1)), span - 1);
     }
 
     private static final List<Wave> WAVES = new ArrayList<>();
@@ -304,7 +309,7 @@ final class GroundDust {
         float start = (0.22F + random.nextFloat() * 0.10F) * body;
         float end = (0.72F + random.nextFloat() * 0.36F) * body;
         int life = (int) ((15 + random.nextInt(11)) * (0.7F + 0.5F * Math.min(strength, 1.0F)));
-        engine.add(new DustPuff(level, x, top + 0.12, z,
+        BlastEffects.launch(engine, new DustPuff(level, x, top + 0.12, z,
             dirX * out + (random.nextDouble() - 0.5) * 0.04, up, dirZ * out + (random.nextDouble() - 0.5) * 0.04,
             life, start, end, 0.20F, 0.88, 0.014, color, minFrame, elapsed));
 
@@ -319,7 +324,7 @@ final class GroundDust {
                 double lowUp = (0.11 + random.nextDouble() * 0.11) * fling / Math.sqrt(spread);
                 float lowStart = (0.28F + random.nextFloat() * 0.10F) * body;
                 float lowEnd = (0.82F + random.nextFloat() * 0.34F) * body;
-                engine.add(new DustPuff(level, sx, top + 0.10, sz,
+                BlastEffects.launch(engine, new DustPuff(level, sx, top + 0.10, sz,
                     dirX * lowOut, lowUp, dirZ * lowOut,
                     life + 2 + random.nextInt(6), lowStart, lowEnd, 0.18F, 0.87, 0.008, color, Math.min(minFrame + 1, 3), elapsed));
             }

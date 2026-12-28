@@ -113,7 +113,7 @@ public final class ScorchRenderer implements FeatureRenderer<ScorchRenderer.Subm
 
     /** The pixels of a mark's faces, {@link #ACROSS} tiles side by side, with smaller copies for when they are far away. */
     static final class Tiles {
-        static final int ACROSS = 32;
+        static final int ACROSS = 64;
         private static final int SIZES = 5;
         private final int rows;
         private final ByteBuffer[] sizes = new ByteBuffer[SIZES];
@@ -139,11 +139,43 @@ public final class ScorchRenderer implements FeatureRenderer<ScorchRenderer.Subm
             }
         }
 
-        private static byte[] halved(byte[] pixels, int side) {
+        static byte[] halved(byte[] pixels, int side) {
             byte[] half = new byte[side * side * 4];
-            for (int i = 0; i < half.length; i++) {
-                int from = i / 4 / side * side * 16 + i / 4 % side * 8 + i % 4;
-                half[i] = (byte) (((pixels[from] & 0xFF) + (pixels[from + 4] & 0xFF) + (pixels[from + side * 8] & 0xFF) + (pixels[from + side * 8 + 4] & 0xFF) + 2) / 4);
+            int rowStride = side * 8;
+            for (int y = 0; y < side; y++) {
+                for (int x = 0; x < side; x++) {
+                    int a = y * side * 16 + x * 8;
+                    int b = a + 4;
+                    int c = a + rowStride;
+                    int d = c + 4;
+                    int to = (y * side + x) * 4;
+                    // Soot amount and shade average smoothly.
+                    half[to] = (byte) (((pixels[a] & 0xFF) + (pixels[b] & 0xFF) + (pixels[c] & 0xFF) + (pixels[d] & 0xFF) + 2) / 4);
+                    half[to + 3] = (byte) (((pixels[a + 3] & 0xFF) + (pixels[b + 3] & 0xFF) + (pixels[c + 3] & 0xFF) + (pixels[d + 3] & 0xFF) + 2) / 4);
+                    // Ember veins are thin, so pure averaging washes them out at distance: blend the average with the peak
+                    // and keep the hottest pixel's flicker phase rather than pulling phases toward one beat.
+                    int ha = pixels[a + 1] & 0xFF;
+                    int hb = pixels[b + 1] & 0xFF;
+                    int hc = pixels[c + 1] & 0xFF;
+                    int hd = pixels[d + 1] & 0xFF;
+                    int hi = ha;
+                    byte phase = pixels[a + 2];
+                    if (hb > hi) {
+                        hi = hb;
+                        phase = pixels[b + 2];
+                    }
+                    if (hc > hi) {
+                        hi = hc;
+                        phase = pixels[c + 2];
+                    }
+                    if (hd > hi) {
+                        hi = hd;
+                        phase = pixels[d + 2];
+                    }
+                    int avg = (ha + hb + hc + hd + 2) / 4;
+                    half[to + 1] = (byte) ((avg + hi + 1) / 2);
+                    half[to + 2] = phase;
+                }
             }
             return half;
         }

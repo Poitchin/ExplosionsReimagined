@@ -193,7 +193,7 @@ final class BlastEffects {
         if (!surged && amount > 0.0F && profile.dust() > 0.0F && shareOfCrowd > 0.4F && distance < radius * 30.0F) {
             GroundDust.add(boom, amount * profile.dust() * dry);
         }
-        Scorch.add(minecraft, center, radius, profile, water, smoulderColor(profile, dust), false);
+        Scorch.add(minecraft, center, radius, profile, water, smoulderColor(profile, dust), chain.surgedScorch());
         // Where a blast big enough for a mushroom cloud can't raise one, as under the roof of a cave, it does what it can: it
         // burns and smokes for longer, the middle of its fireball climbs away and the top spreads, with a stem under it. Its
         // puffs, unlike the cloud's billows, go round what is in their way.
@@ -548,13 +548,20 @@ final class BlastEffects {
             == HitResult.Type.MISS;
     }
 
-    static void tick(Minecraft minecraft, ClientLevel level) {
-        clock++;
+    /**
+     * Advances existing flashes, shockwaves, ripples and ground-dust waves before new blasts of this tick are started, so
+     * newly created effects render their full first tick from age 0 and ground dust stays right behind the shockwave front.
+     */
+    static void tickWaves(Minecraft minecraft, ClientLevel level) {
         Flash.tick();
         Shockwave.tick();
         GroundDust.tick(minecraft, level);
-        Scorch.tick(minecraft, level);
         Ripple.tick();
+    }
+
+    static void tick(Minecraft minecraft, ClientLevel level) {
+        clock++;
+        Scorch.tick(minecraft, level);
         RandomSource random = level.getRandom();
         fizz(minecraft, level, random);
         STEMS.removeIf(stem -> {

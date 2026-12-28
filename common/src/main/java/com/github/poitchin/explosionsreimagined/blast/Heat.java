@@ -34,6 +34,11 @@ public record Heat(float burn, float strength) {
         return new Heat(burn, Math.clamp(fire * 0.65F + embers * 0.25F, 0.0F, 1.15F));
     }
 
+    /** Keeps the hotter and longer-burning of two merged blasts. */
+    public static Heat hotter(Heat first, Heat second) {
+        return new Heat(Math.max(first.burn, second.burn), Math.max(first.strength, second.strength));
+    }
+
     /** As in the mod's own blast profiles, which only clients have. What a resource pack changes there, the server can't know. */
     public static Heat of(Cause cause) {
         if (cause.block() instanceof BedBlock) {

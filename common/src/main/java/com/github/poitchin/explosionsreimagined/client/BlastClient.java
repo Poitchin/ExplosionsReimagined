@@ -153,6 +153,9 @@ public final class BlastClient {
         }
         clock++;
         MATCHER.expire(clock);
+        // Advance existing flashes, shockwaves, ripples and ground-dust waves before adding new blasts so fresh ones
+        // render from age 0 (full flash peak, smooth shockwave expansion) instead of skipping their first tick.
+        BlastEffects.tickWaves(minecraft, minecraft.level);
         if (!PENDING.isEmpty()) {
             Chain.feed(minecraft, minecraft.level, PENDING);
             for (Boom joined : Boom.merge(PENDING)) {

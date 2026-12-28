@@ -1,5 +1,6 @@
 package com.github.poitchin.explosionsreimagined.client;
 
+import java.util.List;
 import net.minecraft.util.Mth;
 import net.minecraft.world.phys.Vec3;
 
@@ -10,6 +11,7 @@ import net.minecraft.world.phys.Vec3;
  */
 final class ScorchSight {
     private static final double END = 1.0 - 1.0E-4;
+    private static final int[][] ESCAPE = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}};
 
     private final int minX;
     private final int minY;
@@ -23,6 +25,8 @@ final class ScorchSight {
     private final boolean[] whole;
     private final boolean[] wet;
     private Vec3[] sources = {};
+    /** Additional smaller fireballs for sub-blasts merged into one chain mark. */
+    private Vec3[][] spotSources = {};
 
     ScorchSight(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
         this.minX = minX;
@@ -85,16 +89,33 @@ final class ScorchSight {
 
     /** Spreads the points soot flies from over the fireball, keeping to those in the open. */
     void fireball(Vec3 center, float radius) {
-        double lift = Math.clamp(radius * 0.35, 0.5, 1.8);
-        // Several blasts marked as one can have their middle inside the ground: look from the open air above it.
-        Vec3 start = center;
-        for (double up = 0.5; up <= radius && this.solid(start.x, start.y, start.z); up += 0.5) {
-            start = center.add(0.0, up, 0.0);
+        this.sources = this.spread(center, radius);
+        this.spotSources = new Vec3[0][];
+    }
+
+    /** As {@link #fireball(Vec3, float)}, with extra origins for a merged chain's spaced sub-blasts. */
+    void fireball(Vec3 center, float radius, List<Vec3> spots) {
+        this.sources = this.spread(center, radius);
+        if (spots.size() <= 1) {
+            this.spotSources = new Vec3[0][];
+            return;
         }
+        this.spotSources = new Vec3[spots.size()][];
+        for (int i = 0; i < spots.size(); i++) {
+            Vec3 open = this.open(spots.get(i), Math.min(radius, 6.0F));
+            Vec3 eye = this.reachable(open, open.add(0.0, 0.8, 0.0));
+            Vec3 high = this.reachable(eye, eye.add(0.0, 1.2, 0.0));
+            this.spotSources[i] = high.equals(eye) ? new Vec3[] {eye} : new Vec3[] {eye, high};
+        }
+    }
+
+    private Vec3[] spread(Vec3 center, float radius) {
+        double lift = Math.clamp(radius * 0.35, 0.5, 1.8);
+        Vec3 start = this.open(center, radius);
         Vec3 eye = this.reachable(start, start.add(0.0, lift, 0.0));
         double wide = Math.clamp(radius * 0.2, 0.4, 2.2);
         double high = Math.clamp(radius * 0.4, 0.6, 3.5);
-        this.sources = new Vec3[] {
+        return new Vec3[] {
             eye,
             this.reachable(eye, eye.add(wide, 0.0, wide * 0.4)),
             this.reachable(eye, eye.add(-wide * 0.4, 0.0, wide)),
@@ -102,6 +123,29 @@ final class ScorchSight {
             this.reachable(eye, eye.add(wide * 0.4, 0.0, -wide)),
             this.reachable(eye, eye.add(0.0, high, 0.0))
         };
+    }
+
+    /** Open air at or near {@code center}: climbs out of the ground first, and steps sideways or down if buried under a roof. */
+    private Vec3 open(Vec3 center, float radius) {
+        Vec3 start = center;
+        for (double up = 0.5; up <= radius && this.solid(start.x, start.y, start.z); up += 0.5) {
+            start = center.add(0.0, up, 0.0);
+        }
+        if (!this.solid(start.x, start.y, start.z)) {
+            return start;
+        }
+        double limit = Math.min(radius, 8.0);
+        for (double dist = 0.5; dist <= limit; dist += 0.5) {
+            for (int[] dir : ESCAPE) {
+                double x = center.x + dir[0] * dist;
+                double y = center.y + dir[1] * dist;
+                double z = center.z + dir[2] * dist;
+                if (!this.solid(x, y, z)) {
+                    return new Vec3(x, y, z);
+                }
+            }
+        }
+        return start;
     }
 
     /** The furthest point toward {@code to} that is still in the open. */
@@ -126,13 +170,22 @@ final class ScorchSight {
 
     /** How much of the fireball is in view from here, 0 to 1. */
     float exposure(double x, double y, double z) {
+        return this.exposureFrom(this.sources, x, y, z);
+    }
+
+    /** How much of the {@code spot}th sub-blast in a chain is in view from here, 0 to 1. */
+    float spotExposure(int spot, double x, double y, double z) {
+        return this.exposureFrom(this.spotSources[spot], x, y, z);
+    }
+
+    private float exposureFrom(Vec3[] origins, double x, double y, double z) {
         int seen = 0;
-        for (Vec3 source : this.sources) {
+        for (Vec3 source : origins) {
             if (this.clear(source.x, source.y, source.z, x, y, z)) {
                 seen++;
             }
         }
-        return this.sources.length == 0 ? 1.0F : (float) seen / this.sources.length;
+        return origins.length == 0 ? 1.0F : (float) seen / origins.length;
     }
 
     /** Walks every block the line passes through, up to but not including one it only touches at its end. */
