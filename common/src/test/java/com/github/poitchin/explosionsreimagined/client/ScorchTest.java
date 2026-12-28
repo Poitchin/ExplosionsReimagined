@@ -59,16 +59,28 @@ class ScorchTest {
     @Test
     void reachAndDurationsStayBoundedForHugeBlasts() {
         assertTrue(Scorch.reach(4.0F) > 7.0F);
-        assertTrue(Scorch.reach(40.0F) <= 22.0F);
+        assertTrue(Scorch.reach(48.0F) < 43.0F);
         assertTrue(Scorch.holdDuration(40.0F) <= 600);
         assertTrue(Scorch.fadeDuration(40.0F) <= 900);
+    }
+
+    /** How wide and deep craters are in soft ground, as measured in the game. */
+    @Test
+    void embersReachAcrossTheWholeCrater() {
+        float[][] craters = {{4.0F, 4.6F, 3.0F}, {12.0F, 11.5F, 7.0F}, {16.0F, 14.4F, 9.0F}, {24.0F, 19.1F, 12.0F}, {32.0F, 23.0F, 14.0F}};
+        for (float[] crater : craters) {
+            float reach = Scorch.reach(crater[0]);
+            assertTrue(reach > crater[1] * 1.5F, "soot past the rim at " + crater[0]);
+            assertTrue(Heat.at(crater[2] / reach) > 0.6F, "hot floor at " + crater[0]);
+            assertTrue(Heat.at(crater[1] / reach) > 0.0F, "warm rim at " + crater[0]);
+        }
     }
 
     /** The server burns feet without knowing where on each client the veins of embers are: where it does, there must be some. */
     @Test
     void groundThatHurtsGlows() {
         Heat[] heats = {Heat.of(1.0F, 1.0F, 1.0F), Heat.of(0.75F, 0.9F, 0.5F), Heat.of(1.6F, 1.35F, 1.7F)};
-        for (float radius : new float[] {3.0F, 4.0F, 8.0F, 16.0F}) {
+        for (float radius : new float[] {3.0F, 4.0F, 8.0F, 16.0F, 32.0F}) {
             Vec3 center = new Vec3(0.5, 64.06, 0.5);
             float reach = Scorch.reach(radius);
             for (Heat heat : heats) {

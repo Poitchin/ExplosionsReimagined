@@ -13,6 +13,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -25,11 +26,15 @@ import net.minecraft.client.renderer.state.level.ParticlesRenderState;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.Util;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -45,7 +50,7 @@ import org.jspecify.annotations.Nullable;
 public final class Scorch {
     private static final int MAX_PATCHES = 24;
     /** Past these, the faintest go. */
-    private static final int MAX_FACES = 4000;
+    private static final int MAX_FACES = 8000;
     /** Pixels along the side of a block. */
     static final int TILE = 16;
     /** Soot is worked out at this many places each way on a face, plus one, and in between for its pixels; wide marks fewer. */
@@ -249,8 +254,9 @@ public final class Scorch {
      * Schedules scorched ground for a blast if enabled and not submerged underwater.
      *
      * @param smokeColor of what rises from its embers, see {@link BlastEffects#smoulderColor}
+     * @param chain      whether this is a whole chain so far, with blasts that are marked already
      */
-    static void add(Minecraft minecraft, Vec3 center, float radius, BlastProfile profile, @Nullable Water water, int smokeColor) {
+    static void add(Minecraft minecraft, Vec3 center, float radius, BlastProfile profile, @Nullable Water water, int smokeColor, boolean chain) {
         if (!BoomConfig.get().scorchedGround || radius <= 0.25F) {
             return;
         }
@@ -272,7 +278,7 @@ public final class Scorch {
                     double v1 = cube(clampedRadius);
                     double total = v0 + v1;
                     patch.center = patch.center.lerp(center, v1 / total);
-                    patch.radius = Math.min((float) Math.cbrt(total), Heat.MAX_RADIUS);
+                    patch.radius = chain ? Math.max(patch.radius, clampedRadius) : Math.min((float) Math.cbrt(total), Heat.MAX_RADIUS);
                     patch.age = 0.0F;
                     patch.rebakes = 0;
                     patch.applyProfile(profile, smokeColor);
@@ -567,9 +573,43 @@ public final class Scorch {
             return CompletableFuture.completedFuture(Baked.NOTHING);
         }
 
+        // The patch can grow while this runs, so only what it is now goes along.
+        Blast blast = new Blast(center, patch.radius, reach, patch.seed);
+        Land land = Land.copy(level, minX, minY, minZ, maxX, maxY, maxZ);
+        return CompletableFuture.supplyAsync(() -> bakeFaces(land, blast, outer, minX, minY, minZ, maxX, maxY, maxZ), Util.backgroundExecutor());
+    }
+
+    /** A copy of the blocks around a blast, to go through in the background: around a big one there are too many for one frame. */
+    private record Land(int minX, int minY, int minZ, int sizeX, int sizeY, @Nullable LevelChunkSection[] sections) {
+        static Land copy(ClientLevel level, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+            int fromX = SectionPos.blockToSectionCoord(minX);
+            int fromY = SectionPos.blockToSectionCoord(minY);
+            int fromZ = SectionPos.blockToSectionCoord(minZ);
+            int sizeX = SectionPos.blockToSectionCoord(maxX) - fromX + 1;
+            int sizeY = SectionPos.blockToSectionCoord(maxY) - fromY + 1;
+            int sizeZ = SectionPos.blockToSectionCoord(maxZ) - fromZ + 1;
+            LevelChunkSection[] sections = new LevelChunkSection[sizeX * sizeY * sizeZ];
+            for (int x = 0; x < sizeX; x++) {
+                for (int z = 0; z < sizeZ; z++) {
+                    LevelChunk chunk = level.getChunk(fromX + x, fromZ + z);
+                    for (int y = 0; y < sizeY; y++) {
+                        LevelChunkSection section = chunk.getSection(chunk.getSectionIndexFromSectionY(fromY + y));
+                        sections[(z * sizeX + x) * sizeY + y] = section.hasOnlyAir() ? null : section.copy();
+                    }
+                }
+            }
+            return new Land(fromX, fromY, fromZ, sizeX, sizeY, sections);
+        }
+
+        /** The 16 blocks cubed that this one is in, or null if they are all air. */
+        @Nullable LevelChunkSection section(int x, int y, int z) {
+            return this.sections[(((z >> 4) - this.minZ) * this.sizeX + (x >> 4) - this.minX) * this.sizeY + (y >> 4) - this.minY];
+        }
+    }
+
+    private static ScorchSight look(Land land, Vec3 center, double outer, List<Partial> partial, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         ScorchSight sight = new ScorchSight(minX, minY, minZ, maxX, maxY, maxZ);
-        List<Partial> partial = new ArrayList<>();
         for (int bx = minX; bx <= maxX; bx++) {
             for (int bz = minZ; bz <= maxZ; bz++) {
                 double dx = bx + 0.5 - center.x;
@@ -578,11 +618,17 @@ public final class Scorch {
                     continue;
                 }
                 for (int by = minY; by <= maxY; by++) {
+                    LevelChunkSection section = land.section(bx, by, bz);
+                    if (section == null) {
+                        // On to the next one up.
+                        by |= 15;
+                        continue;
+                    }
                     double dy = by + 0.5 - center.y;
                     if (dx * dx + dy * dy + dz * dz > outer * outer) {
                         continue;
                     }
-                    BlockState state = level.getBlockState(pos.set(bx, by, bz));
+                    BlockState state = section.getBlockState(bx & 15, by & 15, bz & 15);
                     if (state.isAir()) {
                         continue;
                     }
@@ -593,7 +639,7 @@ public final class Scorch {
                         sight.wholeBlock(bx, by, bz);
                     } else if (state.canOcclude() && state.getFluidState().isEmpty()) {
                         // Slabs, stairs, paths, fences: opaque, but not a whole block. Glass, leaves and plants stay clean.
-                        VoxelShape shape = state.getShape(level, pos);
+                        VoxelShape shape = state.getShape(EmptyBlockGetter.INSTANCE, pos.set(bx, by, bz));
                         if (shape.isEmpty()) {
                             continue;
                         }
@@ -607,31 +653,31 @@ public final class Scorch {
                 }
             }
         }
-        // The patch can grow while this runs, so only what it is now goes along.
-        Blast blast = new Blast(center, patch.radius, reach, patch.seed);
-        return CompletableFuture.supplyAsync(() -> bakeFaces(sight, blast, partial, minX, minY, minZ, maxX, maxY, maxZ), Util.backgroundExecutor());
+        return sight;
     }
 
     private record Blast(Vec3 center, float radius, float reach, int seed) {
     }
 
-    private static Baked bakeFaces(ScorchSight sight, Blast blast, List<Partial> partial, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+    private static Baked bakeFaces(Land land, Blast blast, double outer, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        List<Partial> partial = new ArrayList<>();
+        ScorchSight sight = look(land, blast.center, outer, partial, minX, minY, minZ, maxX, maxY, maxZ);
         sight.fireball(blast.center, blast.radius);
-        float reach = blast.reach;
-        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-        int detail = reach > WIDE_REACH ? WIDE_DETAIL : DETAIL;
-        List<Face> built = new ArrayList<>();
+        int detail = blast.reach > WIDE_REACH ? WIDE_DETAIL : DETAIL;
         Set<BlockPos> uneven = partial.stream().map(Partial::pos).collect(Collectors.toSet());
-        for (int bx = minX; bx <= maxX; bx++) {
+        // Side by side, so that the soot of a big blast doesn't come long after it.
+        List<Face> built = IntStream.rangeClosed(minX, maxX).parallel().mapToObj(bx -> {
+            List<Face> slice = new ArrayList<>();
+            BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
             for (int bz = minZ; bz <= maxZ; bz++) {
                 for (int by = minY; by <= maxY; by++) {
                     if (sight.whole(bx, by, bz)) {
-                        pos.set(bx, by, bz);
-                        bakeBlock(sight, blast, pos, null, WHOLE_BLOCK, uneven, detail, built);
+                        bakeBlock(sight, blast, pos.set(bx, by, bz), null, WHOLE_BLOCK, uneven, detail, slice);
                     }
                 }
             }
-        }
+            return slice;
+        }).flatMap(List::stream).collect(Collectors.toCollection(ArrayList::new));
         for (Partial at : partial) {
             bakeBlock(sight, blast, at.pos, at.state, at.boxes, uneven, detail, built);
         }
@@ -873,7 +919,7 @@ public final class Scorch {
             return 0.0F;
         }
         // More of them around a wider mark, so they stay about as wide in blocks.
-        double count = Math.clamp(reach * 0.36, 2.6, 6.5) / length;
+        double count = Math.max(Math.clamp(reach * 0.36, 2.6, 6.5), reach * 0.295) / length;
         float broad = valueNoise(dx * count, dy * count, dz * count, seed ^ 0x2C1B3C6D);
         float fine = valueNoise(dx * count * 2.3, dy * count * 2.3, dz * count * 2.3, seed ^ 0x6A09E667);
         return Math.clamp((broad * 0.65F + fine * 0.5F) * 1.5F, -1.0F, 1.0F);

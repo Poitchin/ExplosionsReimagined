@@ -14,7 +14,7 @@ import net.minecraft.world.phys.Vec3;
  */
 public record Heat(float burn, float strength) {
     /** The biggest blast that still leaves a bigger mark than a smaller one. */
-    public static final float MAX_RADIUS = 18.0F;
+    public static final float MAX_RADIUS = 32.0F;
     /** Blasts this soon after another, in ticks, add to its mark if they are close. */
     public static final float MERGE_WINDOW = 60.0F;
     /** How long after a blast the ground may still change, as rubble lands, in ticks. */
@@ -24,7 +24,9 @@ public record Heat(float burn, float strength) {
     /** An ember this warm still glows. */
     private static final float GLOWS = 0.06F;
 
-    private static final float MAX_REACH = 22.0F;
+    /** From this power on, craters grow slower than the blasts that dig them, and so do their marks. */
+    private static final float BIG = 12.0F;
+    private static final float GROWTH = 0.7F;
     private static final Heat USUAL = of(1.0F, 1.0F, 1.0F);
 
     /** By how much fire and how many embers a blast has, next to TNT. */
@@ -66,7 +68,8 @@ public record Heat(float burn, float strength) {
 
     /** How far from its middle a blast marks the ground, in blocks: the crater, and a charred rim around it. */
     public static float reach(float radius) {
-        return Math.min(radius * 1.65F + 1.4F, MAX_REACH);
+        float reach = Math.min(radius, BIG) * 1.65F + 1.4F;
+        return radius <= BIG ? reach : reach * (float) Math.pow(Math.min(radius, MAX_RADIUS) / BIG, GROWTH);
     }
 
     /** How near two blasts must be to share a mark. */

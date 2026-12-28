@@ -193,7 +193,7 @@ final class BlastEffects {
         if (!surged && amount > 0.0F && profile.dust() > 0.0F && shareOfCrowd > 0.4F && distance < radius * 30.0F) {
             GroundDust.add(boom, amount * profile.dust() * dry);
         }
-        Scorch.add(minecraft, center, radius, profile, water, smoulderColor(profile, dust));
+        Scorch.add(minecraft, center, radius, profile, water, smoulderColor(profile, dust), false);
         // Where a blast big enough for a mushroom cloud can't raise one, as under the roof of a cave, it does what it can: it
         // burns and smokes for longer, the middle of its fireball climbs away and the top spreads, with a stem under it. Its
         // puffs, unlike the cloud's billows, go round what is in their way.
@@ -305,7 +305,7 @@ final class BlastEffects {
         } else if (ground != null && !chain.surgedOpen()) {
             int light = mix(dust, 0xFFFFFF, 0.25F);
             int ring = count(random, RING_DUST * number * profile.dust() * nearGround);
-            RingDust.Ring shape = new RingDust.Ring(center, ground.y(), radius * 1.15, fireRadius * 0.65, fireRadius * 1.35, fireRadius * 0.3, fireRadius * 0.17, 0.12F, 0.87, light);
+            RingDust.Ring shape = new RingDust.Ring(center, ground.y(), radius * 1.15, fireRadius * 0.65, fireRadius * 0.75, 4.5, fireRadius * 0.3, fireRadius * 0.17, 0.12F, random.nextDouble() * Math.TAU, light);
             for (int i = 0; i < ring; i++) {
                 if (random.nextFloat() >= confined * 0.85F) {
                     launch(engine, RingDust.of(level, shape, i, ring, 26 + random.nextInt(24), puff * (0.5F + random.nextFloat() * 0.35F), random));
@@ -491,8 +491,11 @@ final class BlastEffects {
             Surface.schedule(minecraft, whole, amount, hasColumn);
             return;
         }
-        Scorch.add(minecraft, center, visual, profile, null,
-            smoulderColor(profile, ground == null ? 0x9A9A9A : mix(0x9A9A9A, ground.color(), whole.nearGround())));
+        if (!single) {
+            // A single blast marks the ground itself.
+            Scorch.add(minecraft, center, visual, profile, null,
+                smoulderColor(profile, ground == null ? 0x9A9A9A : mix(0x9A9A9A, ground.color(), whole.nearGround())), true);
+        }
         if (amount > 0.0F && profile.dust() > 0.0F && distance < visual * 30.0F) {
             GroundDust.surge(whole, amount * profile.dust());
         }
@@ -503,7 +506,7 @@ final class BlastEffects {
         int light = mix(ground.color(), 0xFFFFFF, 0.2F);
         float skirt = 160.0F + Math.max(visual - 12.0F, 0.0F) * 4.0F;
         int ring = count(random, skirt * amount * profile.dust() * whole.nearGround());
-        RingDust.Ring shape = new RingDust.Ring(center, ground.y(), visual * 0.9, visual * 0.45, visual * 1.1, visual * 0.2, visual * 0.1, 0.06F, 0.94, light);
+        RingDust.Ring shape = new RingDust.Ring(center, ground.y(), visual * 0.9, visual * 0.45, visual * 0.8, 14.0, visual * 0.2, visual * 0.1, 0.06F, random.nextDouble() * Math.TAU, light);
         for (int i = 0; i < ring; i++) {
             launch(minecraft.particleEngine, RingDust.of(level, shape, i, ring, 45 + random.nextInt(45), Math.min(visual * (0.07F + random.nextFloat() * 0.05F), 3.0F), random));
         }
