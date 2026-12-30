@@ -13,9 +13,9 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * What a blast under water does to the top of it. Near the top: a dome of white water swells up at once, a plume of spray
- * shoots up after it and falls back as rain, and a ring of mist rolls out over the water. From deeper only a slow boil of
- * foam comes up, later. A hot blast (one whose profile asks for steam) steams.
+ * What a blast under water does to the top of it. Near the top: the water swells up at once (see {@link Swell}) under a dome
+ * of white spray, a plume shoots up through it and falls back as rain, and a ring of mist rolls out over the water. From
+ * deeper the water hardly lifts, and a slow boil of foam comes up, later. A hot blast (one whose profile asks for steam) steams.
  */
 final class Surface {
     /** The water's pull on spray, per tick: close to debris gravity so water feels heavy rather than floaty. */
@@ -112,7 +112,7 @@ final class Surface {
         return Math.max(ticks, 6);
     }
 
-    /** Below this the blast doesn't lift the water into a mound and a plume, only foam and drops. */
+    /** Below this the blast doesn't throw the water up into a dome and a plume: it only swells a little, with foam and drops. */
     static final float MOUND = 0.25F;
 
     /** @param amount the share of particles, as for its smoke */
@@ -163,7 +163,12 @@ final class Surface {
             return;
         }
         if (power > 0.05F) {
-            DUE.add(new Due(Part.DOME, at, radius, power, depth, number, foam, Math.round(depth / 6.0F), 1));
+            int front = Math.round(depth / 6.0F);
+            // Still on its way up as the plume breaks through it.
+            Swell.add(minecraft.level, at, radius, depth, power, front, Math.max(plume - front + 2, 5));
+            // Water that is lifted is seen to rise before it turns white.
+            int white = Swell.height(radius, depth, power) > 0.5F ? Math.max(Math.min(front + 2, plume), front) : front;
+            DUE.add(new Due(Part.DOME, at, radius, power, depth, number, foam, white, 1));
             if (!hasColumn) {
                 if (mound) {
                     int plumeTicks = radius > 8.0F ? 6 + Math.min((int) ((radius - 8.0F) * 0.2F), 4) : 6;

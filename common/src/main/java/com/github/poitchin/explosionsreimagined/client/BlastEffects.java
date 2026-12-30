@@ -151,6 +151,7 @@ final class BlastEffects {
         STEMS.clear();
         Surface.clear();
         Ripple.clear();
+        Swell.clear();
         Flash.clear();
         Shockwave.clear();
         GroundDust.clear();
@@ -387,17 +388,17 @@ final class BlastEffects {
     }
 
     /**
-     * A blast under water: its gas swells as a ball of churned white water, falls back in and swells again, and a burst of
-     * bubbles races out of it. The bubbles keep coming up for a while after (see {@link Fizz}).
+     * A blast under water: its gas swells as a ball of churned white water, is pressed back in and swells again, and a burst
+     * of bubbles races out of it. Another goes up as it closes, and they keep coming for a while after (see {@link Fizz}).
      */
     private static void underWater(ParticleEngine engine, ClientLevel level, Boom boom, Water water, float number, float scale, RandomSource random) {
         Vec3 center = boom.center();
         float radius = Math.min(boom.radius(), 12.0F);
         float wet = water.under();
         int churn = mix(water.color(), boom.profile().water().foam(), 0.8F);
-        // Only deeply submerged gas bubbles oscillate; shallow ones vent straight through the surface.
-        float pulse = Math.clamp((water.depth() / Math.max(radius, 0.1F) - 0.5F) / 0.5F, 0.0F, 1.0F);
+        float pulse = pulse(water.depth(), boom.radius());
         double subY = Math.min(center.y, water.surface() - 0.2);
+        Vec3 middle = new Vec3(center.x, subY, center.z);
         for (int i = count(random, 34.0F * number * wet); i > 0; i--) {
             Vec3 way = direction(random, -1.0);
             double reach = radius * Math.cbrt(random.nextDouble());
@@ -410,7 +411,7 @@ final class BlastEffects {
             }
             float size = scale * (1.0F + random.nextFloat() * 0.6F);
             launch(engine, new ChurnParticle(level, x, y, z, way.x * speed, way.y * speed, way.z * speed, 22 + random.nextInt(24), size * 0.45F, size * 1.2F,
-                0.35F, 0.72, 0.02, churn, pulse));
+                0.35F, 0.72, 0.02, churn, middle, pulse));
         }
         for (int i = count(random, 90.0F * number * wet * boom.profile().water().bubbles()); i > 0; i--) {
             Vec3 way = direction(random, -1.0);
@@ -424,6 +425,11 @@ final class BlastEffects {
             }
             bubble(engine, x, y, z, way.x * speed, way.y * speed, way.z * speed, 1.2F + random.nextFloat() * 2.2F);
         }
+    }
+
+    /** How strongly a blast's gas falls back in on itself, 0..1: only deep down, as from a shallow one it vents straight through the surface. */
+    static float pulse(float depth, float radius) {
+        return Math.clamp((depth / Math.clamp(radius, 0.1F, 12.0F) - 0.5F) / 0.5F, 0.0F, 1.0F);
     }
 
     /** Silt stirred up from the bed of the water, rolling out slowly and hanging in it. */
@@ -557,6 +563,7 @@ final class BlastEffects {
         Shockwave.tick();
         GroundDust.tick(minecraft, level);
         Ripple.tick();
+        Swell.tick();
     }
 
     static void tick(Minecraft minecraft, ClientLevel level) {
@@ -659,6 +666,18 @@ final class BlastEffects {
                     continue;
                 }
                 bubble(minecraft.particleEngine, bx, by, bz, 0.0, 0.2, 0.0, 1.0F + random.nextFloat() * 1.8F);
+            }
+            if (fizz.age == ChurnParticle.CLOSED) {
+                // The gas has just closed in on itself, and what is left of it shoots up.
+                float reach = Math.min(fizz.radius, 12.0F) * 0.25F;
+                for (int i = count(random, 32.0F * fizz.amount * Mth.sqrt(Math.max(scale, 0.25F)) * pulse(water.depth(), fizz.radius)); i > 0; i--) {
+                    Vec3 way = direction(random, -0.3).scale(reach * Math.cbrt(random.nextDouble()));
+                    double by = Math.min(fizz.center.y + way.y, water.surface() - 0.2);
+                    if (!Solids.blocks(level, fizz.center.x + way.x, by, fizz.center.z + way.z, Solids.Medium.WATER)) {
+                        bubble(minecraft.particleEngine, fizz.center.x + way.x, by, fizz.center.z + way.z, way.x * 0.4, 0.6 + random.nextDouble() * 1.4,
+                            way.z * 0.4, 1.2F + random.nextFloat() * 2.0F);
+                    }
+                }
             }
             // Where they reach the top, they burst. Under ice they only gather.
             if (!water.capped() && water.depth() < 40.0F && fizz.age > water.depth() / 2.5F) {

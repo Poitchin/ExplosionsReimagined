@@ -1,6 +1,7 @@
 package com.github.poitchin.explosionsreimagined.client;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -56,10 +57,93 @@ class WaterTest {
 
     @Test
     void onlyDeepChurnPulses() {
-        assertEquals(1.0F, ChurnParticle.pulse(7.5F, 0.0F), 1.0E-6F);
-        assertTrue(ChurnParticle.pulse(7.5F, 1.0F) < 1.0F);
-        assertEquals(1.0F, ChurnParticle.pulse(1.0F, 1.0F), 1.0E-6F);
-        assertEquals(1.0F, ChurnParticle.pulse(15.0F, 1.0F), 1.0E-6F);
+        assertEquals(0.0F, BlastEffects.pulse(1.0F, 4.0F), 1.0E-6F);
+        assertEquals(1.0F, BlastEffects.pulse(8.0F, 4.0F), 1.0E-6F);
+        assertEquals(1.0F, ChurnParticle.pulse(ChurnParticle.CLOSED, 0.0F, ChurnParticle.MOST), 1.0E-6F);
+        assertEquals(1.0F, ChurnParticle.pulse(1.0F, 1.0F, ChurnParticle.MOST), 1.0E-6F);
+        // In on itself, then out again, but not as far.
+        float closed = ChurnParticle.pulse(ChurnParticle.CLOSED, 1.0F, ChurnParticle.MOST);
+        float again = ChurnParticle.pulse(40.0F, 1.0F, ChurnParticle.MOST);
+        assertTrue(closed < 0.5F);
+        assertTrue(closed < again && again < 1.0F);
+        assertTrue(closed < ChurnParticle.pulse(ChurnParticle.CLOSED, 0.5F, ChurnParticle.MOST));
+    }
+
+    @Test
+    void theWaterSwellsButOnlySoFar() {
+        float last = Float.MAX_VALUE;
+        for (float depth = 3.0F; depth <= 11.0F; depth += 1.0F) {
+            float here = Swell.height(4.0F, depth, Surface.power(1.0F, 1.0F, depth, 4.0F));
+            assertTrue(here > 0.0F && here < last, "at " + depth);
+            last = here;
+        }
+        // It can't lift more water than there is over the blast.
+        assertEquals(0.0F, Swell.height(4.0F, 0.0F, 1.0F), 1.0E-6F);
+        assertEquals(0.5F, Swell.height(4.0F, 0.5F, 1.0F), 1.0E-6F);
+        assertTrue(Swell.height(8.0F, 4.0F, 0.8F) > Swell.height(4.0F, 4.0F, 0.8F));
+        assertEquals(Swell.MAX_HEIGHT, Swell.height(48.0F, 10.0F, 1.5F), 1.0E-6F);
+        assertEquals(Swell.MAX_REACH, Swell.reach(48.0F, 1.5F), 1.0E-6F);
+    }
+
+    @Test
+    void theSwellRisesAndSinksBack() {
+        assertEquals(0.0F, Swell.lift(0.0F, 5), 1.0E-6F);
+        assertEquals(1.0F, Swell.lift(5.0F, 5), 1.0E-6F);
+        assertTrue(Swell.lift(2.0F, 5) < Swell.lift(4.0F, 5));
+        assertTrue(Swell.lift(7.0F, 5) > Swell.lift(10.0F, 5));
+        assertEquals(0.0F, Swell.lift(60.0F, 5), 1.0E-6F);
+    }
+
+    @Test
+    void theSwellRollsOutAsARing() {
+        float reach = 3.2F;
+        int rise = 5;
+        assertEquals(1.0F, Swell.shape(0.0F, rise, rise, reach), 1.0E-6F);
+        float lastAt = 0.0F;
+        float lastHigh = 1.0F;
+        for (int age = rise + 11; age < Swell.life(reach, rise); age += 4) {
+            float at = 0.0F;
+            float high = 0.0F;
+            for (float away = 0.0F; away < 20.0F; away += 0.1F) {
+                float here = Swell.shape(away, age, rise, reach);
+                if (here > high) {
+                    high = here;
+                    at = away;
+                }
+            }
+            assertTrue(at > lastAt && high < lastHigh, "at " + age);
+            lastAt = at;
+            lastHigh = high;
+        }
+        assertTrue(lastAt > reach * 2.0F);
+        for (float away = 0.0F; away < 20.0F; away += 0.5F) {
+            assertEquals(0.0F, Swell.shape(away, Swell.life(reach, rise), rise, reach), 1.0E-3F);
+        }
+        assertEquals(Swell.MAX_SPREAD, Swell.spread(Swell.MAX_REACH), 1.0E-6F);
+    }
+
+    @Test
+    void noWaterMovesPastWhereTheSwellIsDrawn() {
+        for (float reach : new float[] {1.0F, 2.5F, 4.0F, 6.0F, Swell.MAX_REACH}) {
+            for (int age = 0; age <= Swell.life(reach, 5); age++) {
+                assertEquals(0.0F, Swell.shape(Swell.out(reach), age, 5, reach), 1.0E-6F, "reach " + reach + " at " + age);
+            }
+        }
+    }
+
+    @Test
+    void theSwellStaysInItsOwnWater() {
+        // A wall with water on both sides, then the same with a gap in it.
+        boolean[] wet = new boolean[25];
+        for (int i = 0; i < wet.length; i++) {
+            wet[i] = i % 5 != 3;
+        }
+        boolean[] joined = Swell.joined(wet, 5, 12);
+        assertTrue(joined[10] && joined[2] && joined[22]);
+        assertFalse(joined[13] || joined[14] || joined[4]);
+        wet[3] = true;
+        assertTrue(Swell.joined(wet, 5, 12)[24]);
+        assertFalse(Swell.joined(wet, 5, -1)[12]);
     }
 
     @Test

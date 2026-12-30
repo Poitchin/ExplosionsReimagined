@@ -11,4 +11,9 @@ public interface RenderPipelinesAccessor {
     static RenderPipeline.Snippet explosions_reimagined$lightning() {
         throw new AssertionError();
     }
+
+    @Accessor("BLOCK_SNIPPET")
+    static RenderPipeline.Snippet explosions_reimagined$block() {
+        throw new AssertionError();
+    }
 }

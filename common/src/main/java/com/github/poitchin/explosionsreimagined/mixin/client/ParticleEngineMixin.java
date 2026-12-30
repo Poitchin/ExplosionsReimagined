@@ -6,6 +6,7 @@ import com.github.poitchin.explosionsreimagined.client.ParticleEngineNow;
 import com.github.poitchin.explosionsreimagined.client.Ripple;
 import com.github.poitchin.explosionsreimagined.client.Scorch;
 import com.github.poitchin.explosionsreimagined.client.Shockwave;
+import com.github.poitchin.explosionsreimagined.client.Swell;
 import java.util.Map;
 import net.minecraft.client.Camera;
 import net.minecraft.client.particle.Particle;
@@ -50,12 +51,13 @@ public abstract class ParticleEngineMixin implements ParticleEngineNow {
         }
     }
 
-    /** Draws soot, flashes, shockwaves, ripples and flying debris along with the particles, the same way on both loaders. */
+    /** Draws soot, flashes, shockwaves, swelling water, ripples and flying debris along with the particles, the same way on both loaders. */
     @Inject(method = "extract", at = @At("TAIL"))
     private void explosions_reimagined$debris(ParticlesRenderState particles, Frustum frustum, Camera camera, float partialTick, CallbackInfo ci) {
         Debris.extract(particles, frustum, camera, partialTick);
         Scorch.extract(particles, frustum, camera, partialTick);
         Shockwave.extract(particles, camera, partialTick);
+        Swell.extract(particles, frustum, camera, partialTick);
         Ripple.extract(particles, camera, partialTick);
         Flash.extract(particles, camera, partialTick);
     }
