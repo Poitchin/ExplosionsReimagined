@@ -23,14 +23,18 @@ Explosions Reimagined overhauls Minecraft explosions with richer visuals, distan
 - **Visuals & audio:** Flash, fireball rising into a cooling smoke plume, burning fragments, crater smoulder, soot and glowing embers left on the ground, shockwave-swept ground dust, flying debris, creepers that burst into their parts, and a mist shockwave. Distance-delayed sound (muffled by walls) with synced camera shake. Fire and dust travel down tunnels, and blasts are seen and heard far beyond vanilla's 64-block range (up to 288 blocks for TNT, and up to 720 blocks for huge blasts).
 - **In the air:** High up, blasts burst evenly in every direction, without ground dust or a stem under the mushroom cloud. The closer to the ground, the more of both.
 - **Underwater:** A bubble of white water that bursts open and collapses in on itself, rising bubbles, bottom silt, and a surface that swells up before spray breaks through it and rolls out as a wave. Large underwater blasts throw up tall water plumes and a surface condensation dome; deep blasts surface later as foam, while flash dims blue and sound loses its crack.
-- **Natural craters:** Rounded bowls that reach further along tunnels and less into walls.
-- **Chains & high-power blasts:** Nearby blasts merge into a single escalating explosion. Large chains (~27+ TNT) or single blasts with power ≥ 12 scale up with a full flash, shockwave, rolling rumble, extended camera shake, and a rolling mushroom cloud under open sky—capped to stay playable.
-
-<p align="center"><img src="docs/mushroom_cloud.webp" alt="A power 16 blast throwing up a mushroom cloud" width="800"></p>
 
 <p align="center">
   <img src="docs/wave.webp" alt="TNT going off under water: the surface swells up, spray breaks through and a wave rolls out" width="800"><br>
   <sub>TNT under water, with Complementary Reimagined shaders</sub>
+</p>
+
+- **Natural craters:** Rounded bowls that reach further along tunnels and less into walls.
+- **Chains & high-power blasts:** Nearby blasts merge into a single escalating explosion. Large chains (~27+ TNT) or single blasts with power ≥ 12 scale up with a full flash, shockwave, rolling rumble, extended camera shake, and a rolling mushroom cloud under open sky—capped to stay playable.
+
+<p align="center">
+  <img src="docs/mushroom_cloud.webp" alt="A power 16 blast throwing up a mushroom cloud" width="800"><br>
+  <sub>A single blast at power 16</sub>
 </p>
 
 ### Blast types
