@@ -8,8 +8,10 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -49,7 +51,12 @@ import org.jspecify.annotations.Nullable;
  * holds, and {@link ScorchRenderer} turns that into colours.
  */
 public final class Scorch {
-    private static final int MAX_PATCHES = 24;
+    /** Marks with soot on the ground. */
+    private static final int MAX_PATCHES = 32;
+    /** Marks that wait for their first bake, which many blasts in mid-air turn out to leave nothing at. They cost next to nothing until then. */
+    private static final int MAX_WAITING = 64;
+    /** By how much bare craters go ahead of equal ones that only get more soot. */
+    private static final float BARE_URGENCY = 4.0F;
     /** Past these, the faintest go. */
     private static final int MAX_FACES = 8000;
     /** Pixels along the side of a block. */
@@ -60,8 +67,11 @@ public final class Scorch {
     private static final float WIDE_REACH = 14.0F;
     /** How many ticks to wait for the server's crater to arrive after the explosion packet, if nothing is seen to change sooner. */
     private static final int BAKE_DELAY = 3;
-    /** Debounce when an already-baked mark absorbs more blasts in a chain, so it doesn't re-bake every few ticks. */
-    private static final int REBAKE_DELAY = 10;
+    /** The longest a mark puts off baking while more blasts keep coming, so what they dug isn't bare for long. */
+    private static final int REBAKE_LIMIT = 6;
+    /** Wide marks take longer to bake: they wait for a pause in the chain, and may put it off for longer. */
+    private static final int WIDE_REBAKE_DELAY = 10;
+    private static final int WIDE_REBAKE_LIMIT = 20;
     /** Maximum distinct sub-blast origins kept on a merged chain mark so visibility and soot reach every sub-crater. */
     private static final int MAX_SPOTS = 8;
     private static final double MIN_SPOT_GAP = 3.5;
@@ -71,7 +81,9 @@ public final class Scorch {
     /** Tiny nudge off the block face on top of VIEW_OFFSET_Z_LAYERING to prevent grazing-angle z-fighting. */
     private static final float NORMAL_OFFSET = 0.002F;
     /** After a block of a patch changes, how many ticks until its faces are looked over: more tend to follow at once. */
-    private static final int VALIDATE_DELAY = 4;
+    private static final int VALIDATE_DELAY = 2;
+    /** Wide marks have thousands of faces to look over and send again. */
+    private static final int WIDE_VALIDATE_DELAY = 4;
     /** How often they are anyway, for the light on them and for chunks that went. */
     private static final int VALIDATE_INTERVAL = 100;
     /** Window (in ticks) after a blast during which newly landed rubble triggers a re-bake so it gets scorched too. */
@@ -79,6 +91,8 @@ public final class Scorch {
     private static final int MAX_REBAKES = 3;
     /** A block's top smokes while as many of its pixels as this glow: the very last sparks don't. */
     private static final int SMOKING_PIXELS = 8;
+    /** How much soot, of 255, each of the shades in {@code scorch.glsl} takes at least, the thinnest first. */
+    private static final int[] SHADES = {57, 97, 148};
     /** Puffs of smoke off embers in a tick, over all marks, so that a field of craters doesn't fill the sky. */
     private static final int MAX_WISPS = 3;
     /** How far from a mark its embers are still seen to smoke. */
@@ -108,7 +122,7 @@ public final class Scorch {
     /** The longest a streak gets, as a share of the reach. */
     private static final float LONGEST_STREAK = 1.1F;
 
-    private static final class Face {
+    static final class Face {
         final int x;
         final int y;
         final int z;
@@ -122,9 +136,9 @@ public final class Scorch {
         final float peak;
         /** How hot its hottest pixels are at first, 0 to 1. */
         final float heat;
-        /** Its pixels, until they are on the patch's texture. */
+        /** Its pixels, while the next bake may still add to them. They aren't written to once it is made. */
         byte @Nullable [] pixels;
-        /** Which tile of that texture is its own. */
+        /** Which tile of the patch's texture is its own. */
         int tile;
         /** How bright it is here, 0 to 15, looked up now and then so torches and nightfall shade the soot. */
         int light = 15;
@@ -148,8 +162,15 @@ public final class Scorch {
     }
 
     /** Faces and the texture with their tiles. */
-    private record Baked(List<Face> faces, ScorchRenderer.@Nullable Tiles tiles) {
+    record Baked(List<Face> faces, ScorchRenderer.@Nullable Tiles tiles) {
         static final Baked NOTHING = new Baked(new ArrayList<>(), null);
+    }
+
+    private record Side(int x, int y, int z, Direction dir) {
+    }
+
+    /** One face of the next bake: what the blasts leave on it now, if anything, and what was there. */
+    private record Piece(@Nullable Candidate fresh, List<Face> old, float peak) {
     }
 
     /**
@@ -179,6 +200,10 @@ public final class Scorch {
         int fadeTicks;
         /** Ticks until (re-)baking geometry from the world; 0 when baked and current. */
         int bakeWait;
+        /** For how many ticks a bake has been due. */
+        int waited;
+        /** Whether to bake once more after the next one, which may come too soon for the latest blast's crater. */
+        boolean again;
         boolean baked;
         /** Ticks until its faces are looked over, after a block changed; 0 when there is no need. */
         int lookWait;
@@ -187,6 +212,12 @@ public final class Scorch {
         boolean forPack;
         /** The next faces, being worked out in the background. */
         @Nullable CompletableFuture<Baked> baking;
+        /** Marks that became part of this one, still drawn as they were until a bake has taken over their soot. */
+        final List<Patch> swallowed = new ArrayList<>();
+        /** Whether anything but air was seen in its reach, so that it needn't be looked for again while it waits. */
+        boolean nearGround;
+        /** Those of them that the bake under way takes over. */
+        final List<Patch> taken = new ArrayList<>();
         int rebakes;
         float age;
         List<Face> faces = List.of();
@@ -252,16 +283,68 @@ public final class Scorch {
             this.spots.add(new Spot(pos, spotReach));
         }
 
+        /** Whether any of it is on the ground, its own or that of a mark it is taking over. */
+        boolean hasSoot() {
+            return !this.faces.isEmpty() || !this.swallowed.isEmpty();
+        }
+
+        boolean wide() {
+            return reach(this.radius) > WIDE_REACH;
+        }
+
+        int rebakeDelay() {
+            return this.wide() ? WIDE_REBAKE_DELAY : BAKE_DELAY;
+        }
+
+        /** Bakes once the chain pauses, or at the latest when its soot would fall behind. The first soot doesn't wait longer for being wide. */
+        void bakeSoon() {
+            int wait = this.baked ? Math.min(this.rebakeDelay(), (this.wide() ? WIDE_REBAKE_LIMIT : REBAKE_LIMIT) - this.waited)
+                : Math.min(BAKE_DELAY, REBAKE_LIMIT - this.waited);
+            this.again |= wait < BAKE_DELAY;
+            this.bakeWait = Math.max(wait, 1);
+        }
+
+        /** Who bakes next: who waited longest, big craters and bare ones counting for more. */
+        float urgency() {
+            return this.waited * this.radius * (this.hasSoot() ? 1.0F : BARE_URGENCY);
+        }
+
+        void swallow(Patch other) {
+            // The bake under way for it, if any, is for a mark that is no more.
+            other.baking = null;
+            other.taken.clear();
+            this.swallowed.addAll(other.swallowed);
+            other.swallowed.clear();
+            if (other.baked) {
+                this.swallowed.add(other);
+            } else {
+                other.close();
+            }
+        }
+
+        void close() {
+            this.mesh.close();
+            this.swallowed.forEach(Patch::close);
+            this.swallowed.clear();
+        }
+
         /** Has the quads sent to the graphics card again. */
         void send() {
             this.mesh.replace(this.forPack ? packVertices(this.faces, this.origin, this.mesh.rows()) : vertices(this.faces, this.origin), this.forPack);
+        }
+
+        /** Once no more blasts can join it, nothing adds to them. */
+        void forgetPixels() {
+            if (!this.faces.isEmpty() && this.faces.getFirst().pixels != null) {
+                this.faces.forEach(face -> face.pixels = null);
+            }
         }
 
         float totalTicks() {
             return this.holdTicks + this.fadeTicks;
         }
 
-        /** How much of the soot is left, 1 to 0: it wears off pixel by pixel, the thinnest first. */
+        /** How much of the soot is left, 1 to 0: it wears off pixel by pixel, the thinnest first, each fading out. */
         float sootLeft(float time) {
             return Math.clamp(1.0F - (time - this.holdTicks) / Math.max(this.fadeTicks, 1), 0.0F, 1.0F);
         }
@@ -280,7 +363,7 @@ public final class Scorch {
     }
 
     static void clear() {
-        PATCHES.forEach(patch -> patch.mesh.close());
+        PATCHES.forEach(Patch::close);
         PATCHES.clear();
         CHANGED_SECTIONS.clear();
     }
@@ -291,13 +374,20 @@ public final class Scorch {
             CHANGED_SECTIONS.add(SectionPos.asLong(pos));
         }
         for (Patch patch : PATCHES) {
-            boolean opening = !patch.baked && patch.bakeWait > 1;
-            if ((patch.lookWait == 0 || opening) && patch.bounds.contains(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5)) {
-                patch.lookWait = VALIDATE_DELAY;
-                if (opening) {
-                    // The crater is here: its soot belongs to the blast, and mustn't come after it.
-                    patch.bakeWait = 1;
-                }
+            blockChanged(patch, pos);
+            for (Patch other : patch.swallowed) {
+                blockChanged(other, pos);
+            }
+        }
+    }
+
+    private static void blockChanged(Patch patch, BlockPos pos) {
+        boolean opening = !patch.baked && patch.bakeWait > 1;
+        if ((patch.lookWait == 0 || opening) && patch.bounds.contains(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5)) {
+            patch.lookWait = patch.wide() ? WIDE_VALIDATE_DELAY : VALIDATE_DELAY;
+            if (opening) {
+                // The crater is here: its soot belongs to the blast, and mustn't come after it.
+                patch.bakeWait = 1;
             }
         }
     }
@@ -341,9 +431,7 @@ public final class Scorch {
             absorbOverlapping(target, alreadyCounted);
             return;
         }
-        if (PATCHES.size() >= MAX_PATCHES) {
-            evictOldest();
-        }
+        evictDownTo(MAX_WAITING - 1, false);
         int seed = mixHash(Mth.floor(center.x * 16.0), Mth.floor(center.y * 16.0), Mth.floor(center.z * 16.0) ^ clock);
         Patch created = new Patch(center, clampedRadius, seed, profile, smokeColor);
         if (craterArrivedNear(center, reach(clampedRadius))) {
@@ -369,8 +457,13 @@ public final class Scorch {
         patch.age = 0.0F;
         patch.rebakes = 0;
         patch.mergeProfile(profile, smokeColor, clampedRadius);
-        patch.bakeWait = patch.baked ? REBAKE_DELAY : craterArrivedNear(center, reach(patch.radius)) ? 1 : BAKE_DELAY;
-        patch.bounds = boundsFor(patch.center, reach(patch.radius), patch.spots);
+        if (!patch.baked && craterArrivedNear(center, reach(patch.radius))) {
+            patch.bakeWait = 1;
+        } else {
+            patch.bakeSoon();
+        }
+        // Never smaller: soot stays where the mark reached before, even when its middle moves on.
+        patch.bounds = patch.bounds.minmax(boundsFor(patch.center, reach(patch.radius), patch.spots));
     }
 
     /** Folds in any other young marks that the growing patch now overlaps, preventing stacked duplicate quads. */
@@ -400,8 +493,8 @@ public final class Scorch {
                     target.heat = Heat.hotter(target.heat, other.heat);
                     target.smokeLinger = Math.max(target.smokeLinger, other.smokeLinger);
                     target.updateDurations();
-                    target.bounds = boundsFor(target.center, reach(target.radius), target.spots);
-                    other.mesh.close();
+                    target.bounds = target.bounds.minmax(other.bounds).minmax(boundsFor(target.center, reach(target.radius), target.spots));
+                    target.swallow(other);
                     it.remove();
                     absorbed = true;
                 }
@@ -438,18 +531,43 @@ public final class Scorch {
         return (progress + 0.05F) / Math.max(radius, 1.0F);
     }
 
-    private static void evictOldest() {
-        int worst = 0;
+    /** Those that only wait for soot are counted apart, so that blasts in mid-air never take the soot off the ground. */
+    private static void evictDownTo(int most, boolean sooty) {
+        long over = PATCHES.stream().filter(patch -> patch.hasSoot() == sooty).count() - most;
+        while (over > 0 && evictOldest(sooty)) {
+            over--;
+        }
+    }
+
+    private static boolean evictOldest(boolean sooty) {
+        int worst = -1;
+        boolean worstAtGround = true;
         float highestScore = -1.0F;
         for (int i = 0; i < PATCHES.size(); i++) {
             Patch p = PATCHES.get(i);
+            // The one being baked is about to get its soot.
+            if (p.hasSoot() != sooty || p.baking != null) {
+                continue;
+            }
+            // Those that may turn out to be in mid-air go before any that are known to have ground in reach.
+            boolean atGround = p.baked || p.nearGround;
             float score = evictionScore(p.age, p.totalTicks(), p.radius);
-            if (score > highestScore) {
+            if (worst < 0 || (atGround == worstAtGround ? score > highestScore : !atGround)) {
                 highestScore = score;
+                worstAtGround = atGround;
                 worst = i;
             }
         }
-        PATCHES.remove(worst).mesh.close();
+        if (worst < 0) {
+            return false;
+        }
+        PATCHES.remove(worst).close();
+        return true;
+    }
+
+    /** Lets the oldest go once more marks than that have soot. */
+    static void makeRoom() {
+        evictDownTo(MAX_PATCHES, true);
     }
 
     static void tick(Minecraft minecraft, ClientLevel level) {
@@ -476,41 +594,42 @@ public final class Scorch {
                     busy = true;
                 }
             }
+            if (patch.bakeWait > 0) {
+                patch.waited++;
+            }
             if (patch.bakeWait > 1) {
                 patch.bakeWait--;
             } else if (patch.bakeWait == 1 && patch.baking == null) {
-                // Brand-new craters with no soot yet go ahead of already-baked ones waiting to re-bake.
-                if (nextBake == null || (!patch.baked && nextBake.baked)) {
+                if (!patch.baked && !patch.nearGround && patch.swallowed.isEmpty()) {
+                    if (inMidAir(level, patch.bounds)) {
+                        // Not even a turn: a big chain throws up so many that the craters' soot would come late.
+                        PATCHES.remove(idx).close();
+                        continue;
+                    }
+                    patch.nearGround = true;
+                }
+                if (nextBake == null || patch.urgency() > nextBake.urgency()) {
                     nextBake = patch;
                 }
+            }
+            for (Patch other : patch.swallowed) {
+                other.age += wear(level, other, raining, checkPos);
+                lookOver(level, other, checkPos, neighborPos);
             }
             if (!patch.baked) {
                 continue;
             }
-            // Rain washes soot away and cools embers faster under open sky.
-            float step = 1.0F;
-            if (raining) {
-                checkPos.set(Mth.floor(patch.center.x), Mth.floor(patch.center.y) + 1, Mth.floor(patch.center.z));
-                if (level.isRainingAt(checkPos)) {
-                    step = 3.0F;
-                }
-            }
-            patch.age += step;
+            patch.age += wear(level, patch, raining, checkPos);
             if (patch.age >= patch.totalTicks() || (patch.faces.isEmpty() && patch.bakeWait == 0 && patch.baking == null)) {
                 if (nextBake == patch) {
                     nextBake = null;
                 }
-                PATCHES.remove(idx).mesh.close();
+                PATCHES.remove(idx).close();
                 continue;
             }
-            if (patch.lookWait > 1) {
-                patch.lookWait--;
-            } else if (patch.bakeWait == 0 && patch.baking == null && (patch.lookWait == 1 || (clock + patch.seed) % VALIDATE_INTERVAL == 0)) {
-                patch.lookWait = 0;
-                if (validateFaces(level, patch, checkPos, neighborPos)) {
-                    patch.smoking = smoking(patch.faces);
-                    patch.send();
-                }
+            lookOver(level, patch, checkPos, neighborPos);
+            if (patch.age >= Heat.MERGE_WINDOW && patch.bakeWait == 0 && patch.baking == null) {
+                patch.forgetPixels();
             }
             if (smoke > 0.0F && patch.hasActiveEmbers(patch.age) && eye.distanceToSqr(patch.center) < SMOKE_RANGE * SMOKE_RANGE) {
                 wisps += smoke(minecraft, level, patch, smoke, MAX_WISPS - wisps);
@@ -518,8 +637,92 @@ public final class Scorch {
         }
         // At most one parallel bake in flight so concurrent chain bakes don't starve chunk re-meshing.
         if (!busy && nextBake != null) {
-            nextBake.bakeWait = 0;
+            // What is gone by now mustn't be taken along.
+            dropGone(level, nextBake, checkPos, neighborPos);
+            for (Patch other : nextBake.swallowed) {
+                dropGone(level, other, checkPos, neighborPos);
+            }
+            nextBake.bakeWait = nextBake.again ? nextBake.rebakeDelay() : 0;
+            nextBake.again = false;
+            nextBake.waited = 0;
             nextBake.baking = bake(level, nextBake);
+        }
+        // Only now that those which wore off are gone.
+        makeRoom();
+    }
+
+    /** Whether there is nothing but air where a mark's soot could go. */
+    private static boolean inMidAir(ClientLevel level, AABB reach) {
+        int minY = Math.max(level.getMinY(), Mth.floor(reach.minY));
+        int maxY = Math.min(level.getMaxY(), Mth.floor(reach.maxY));
+        return onlyAir(Mth.floor(reach.minX), minY, Mth.floor(reach.minZ), Mth.floor(reach.maxX), maxY, Mth.floor(reach.maxZ), (x, y, z) -> {
+            LevelChunk chunk = level.getChunk(x, z);
+            return chunk.getSection(chunk.getSectionIndexFromSectionY(y));
+        });
+    }
+
+    /** The 16 blocks cubed at these section coordinates. */
+    interface Sections {
+        LevelChunkSection at(int x, int y, int z);
+    }
+
+    /** From below, where the ground tends to be. Up in the sky whole sections are air, and there are few to ask. */
+    static boolean onlyAir(int minX, int minY, int minZ, int maxX, int maxY, int maxZ, Sections sections) {
+        for (int sy = minY >> 4; sy <= maxY >> 4; sy++) {
+            for (int sx = minX >> 4; sx <= maxX >> 4; sx++) {
+                for (int sz = minZ >> 4; sz <= maxZ >> 4; sz++) {
+                    LevelChunkSection section = sections.at(sx, sy, sz);
+                    if (section.hasOnlyAir()) {
+                        continue;
+                    }
+                    for (int y = Math.max(minY, sy << 4); y <= Math.min(maxY, (sy << 4) + 15); y++) {
+                        for (int x = Math.max(minX, sx << 4); x <= Math.min(maxX, (sx << 4) + 15); x++) {
+                            for (int z = Math.max(minZ, sz << 4); z <= Math.min(maxZ, (sz << 4) + 15); z++) {
+                                if (!section.getBlockState(x & 15, y & 15, z & 15).isAir()) {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /** By how much a mark ages in a tick: rain washes soot away and cools embers faster under open sky. */
+    private static float wear(ClientLevel level, Patch patch, boolean raining, BlockPos.MutableBlockPos pos) {
+        return raining && level.isRainingAt(pos.set(Mth.floor(patch.center.x), Mth.floor(patch.center.y) + 1, Mth.floor(patch.center.z))) ? 3.0F : 1.0F;
+    }
+
+    /** Looks its faces over if it is time to, also while a bake is due: soot mustn't hang in the air where a blast dug on. */
+    private static void lookOver(ClientLevel level, Patch patch, BlockPos.MutableBlockPos pos, BlockPos.MutableBlockPos neighbor) {
+        if (patch.lookWait > 1) {
+            patch.lookWait--;
+        } else if (patch.lookWait == 1 || (clock + patch.seed) % VALIDATE_INTERVAL == 0) {
+            validate(level, patch, pos, neighbor);
+        }
+    }
+
+    private static void validate(ClientLevel level, Patch patch, BlockPos.MutableBlockPos pos, BlockPos.MutableBlockPos neighbor) {
+        patch.lookWait = 0;
+        if (validateFaces(level, patch, pos, neighbor)) {
+            patch.smoking = smoking(patch.faces);
+            patch.send();
+        }
+    }
+
+    /** Looks its faces over early, just before a bake. What only changed in brightness can wait: the bake sends it all again. */
+    private static void dropGone(ClientLevel level, Patch patch, BlockPos.MutableBlockPos pos, BlockPos.MutableBlockPos neighbor) {
+        if (patch.lookWait == 0) {
+            return;
+        }
+        patch.lookWait = 0;
+        int before = patch.faces.size();
+        validateFaces(level, patch, pos, neighbor);
+        if (patch.faces.size() != before) {
+            patch.smoking = smoking(patch.faces);
+            patch.send();
         }
     }
 
@@ -540,6 +743,10 @@ public final class Scorch {
         patch.origin = patch.center;
         patch.mesh.replace(baked.tiles);
         patch.send();
+        // Their soot is part of this one's now.
+        patch.swallowed.removeAll(patch.taken);
+        patch.taken.forEach(Patch::close);
+        patch.taken.clear();
     }
 
     private static List<Face> smoking(List<Face> faces) {
@@ -640,7 +847,7 @@ public final class Scorch {
         // landed blocks pick up the soot smoothly instead of leaving clean green squares.
         // The same when later blasts of a chain dig on, and lay bare blocks that weren't there to be scorched.
         boolean dugUp = broken > 8 && (broken * 12 > before || broken >= 32);
-        if ((coveredByNewBlock || dugUp) && patch.bakeWait == 0 && patch.age < RUBBLE_WINDOW && patch.rebakes < MAX_REBAKES) {
+        if ((coveredByNewBlock || dugUp) && patch.bakeWait == 0 && patch.baking == null && patch.age < RUBBLE_WINDOW && patch.rebakes < MAX_REBAKES) {
             patch.rebakes++;
             patch.bakeWait = dugUp ? 12 : 4;
         }
@@ -760,7 +967,12 @@ public final class Scorch {
         // The patch can grow while this runs, so only what it is now goes along.
         Blast blast = new Blast(center, patch.radius, reach, patch.seed, spots, minSpotY);
         Land land = Land.copy(level, minX, minY, minZ, maxX, maxY, maxZ);
-        return CompletableFuture.supplyAsync(() -> bakeFaces(land, blast, outer, minX, minY, minZ, maxX, maxY, maxZ), Util.backgroundExecutor());
+        // The soot on the ground already: this adds to it, so that it never moves or thins until it wears off.
+        List<Face> before = new ArrayList<>(patch.faces);
+        patch.taken.clear();
+        patch.taken.addAll(patch.swallowed);
+        patch.taken.forEach(other -> before.addAll(other.faces));
+        return CompletableFuture.supplyAsync(() -> bakeFaces(land, blast, before, outer, minX, minY, minZ, maxX, maxY, maxZ), Util.backgroundExecutor());
     }
 
     /** A copy of the blocks around a blast, to go through in the background: around a big one there are too many for one frame. */
@@ -886,7 +1098,7 @@ public final class Scorch {
         float[] soot, float[] heat, int cells, float peak) {
     }
 
-    private static Baked bakeFaces(Land land, Blast blast, double outer, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+    private static Baked bakeFaces(Land land, Blast blast, List<Face> before, double outer, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
         List<Partial> partial = new ArrayList<>();
         ScorchSight sight = look(land, blast, outer, partial, minX, minY, minZ, maxX, maxY, maxZ);
         if (blast.spots.size() > 1) {
@@ -912,24 +1124,77 @@ public final class Scorch {
         for (Partial at : partial) {
             bakeBlock(sight, blast, at.pos, at.state, at.boxes, uneven, detail, candidates);
         }
-        if (candidates.isEmpty()) {
+        return paintFaces(candidates, before, blast.seed);
+    }
+
+    /** Paints what the blasts leave on each face over what was there. */
+    static Baked paintFaces(List<Candidate> candidates, List<Face> before, int seed) {
+        List<Piece> pieces = pieces(candidates, before);
+        if (pieces.isEmpty()) {
             return Baked.NOTHING;
         }
         // Trim before painting 16x16 pixel tiles so dropped outer faces don't waste noise work or memory.
-        if (candidates.size() > MAX_FACES) {
-            candidates.sort(Comparator.comparingDouble(Candidate::peak).reversed());
-            candidates = candidates.subList(0, MAX_FACES);
+        if (pieces.size() > MAX_FACES) {
+            pieces.sort(Comparator.comparingDouble(Piece::peak).reversed());
+            pieces = pieces.subList(0, MAX_FACES);
         }
-        List<Face> built = candidates.parallelStream().map(candidate -> paintFace(candidate, blast.seed))
-            .collect(Collectors.toCollection(ArrayList::new));
+        List<Face> built = pieces.parallelStream().map(piece -> paintFace(piece, seed)).collect(Collectors.toCollection(ArrayList::new));
         ScorchRenderer.Tiles tiles = new ScorchRenderer.Tiles(built.size());
         for (int i = 0; i < built.size(); i++) {
             Face face = built.get(i);
             face.tile = i;
             tiles.put(i, Objects.requireNonNull(face.pixels));
-            face.pixels = null;
         }
         return new Baked(built, tiles);
+    }
+
+    private static List<Piece> pieces(List<Candidate> candidates, List<Face> before) {
+        Map<Side, List<Face>> old = new HashMap<>();
+        for (Face face : before) {
+            if (face.pixels != null) {
+                old.computeIfAbsent(new Side(face.x, face.y, face.z, face.dir), at -> new ArrayList<>(1)).add(face);
+            }
+        }
+        List<Piece> pieces = new ArrayList<>(candidates.size());
+        for (Candidate fresh : candidates) {
+            List<Face> there = old.get(new Side(fresh.x, fresh.y, fresh.z, fresh.dir));
+            List<Face> same = there == null ? List.of() : takeSame(there, fresh.quad);
+            pieces.add(new Piece(fresh, same, Math.max(fresh.peak, peak(same))));
+        }
+        // Where none of it would land now, as when the middle of a chain moved on, the old soot stays.
+        for (List<Face> there : old.values()) {
+            while (!there.isEmpty()) {
+                List<Face> same = takeSame(there, there.getFirst().corners);
+                pieces.add(new Piece(null, same, peak(same)));
+            }
+        }
+        return pieces;
+    }
+
+    private static float peak(List<Face> old) {
+        float peak = 0.0F;
+        for (Face one : old) {
+            peak = Math.max(peak, one.peak);
+        }
+        return peak;
+    }
+
+    /** Takes out those that lie in the same place: stairs have several faces on one side. */
+    private static List<Face> takeSame(List<Face> from, float[] corners) {
+        List<Face> same = new ArrayList<>(from.size());
+        for (Iterator<Face> it = from.iterator(); it.hasNext(); ) {
+            Face one = it.next();
+            boolean fits = true;
+            for (int i = 0; i < corners.length && fits; i++) {
+                // What they reach out by at their edges can differ.
+                fits = Math.abs(one.corners[i] - corners[i]) < 0.01F;
+            }
+            if (fits) {
+                same.add(one);
+                it.remove();
+            }
+        }
+        return same;
     }
 
     /** @param partial the block's state if it isn't a whole block */
@@ -1060,7 +1325,83 @@ public final class Scorch {
         return peak;
     }
 
-    private static Face paintFace(Candidate candidate, int seed) {
+    private static Face paintFace(Piece piece, int seed) {
+        byte[] before = piece.old.isEmpty() ? null : piece.old.getFirst().pixels;
+        if (piece.old.size() > 1) {
+            before = Objects.requireNonNull(before).clone();
+            for (Face over : piece.old.subList(1, piece.old.size())) {
+                stack(before, Objects.requireNonNull(over.pixels));
+            }
+        }
+        Candidate fresh = piece.fresh;
+        byte[] pixels;
+        if (fresh == null) {
+            pixels = Objects.requireNonNull(before);
+        } else {
+            pixels = paintTile(fresh, seed);
+            if (before != null) {
+                keep(before, pixels);
+            }
+        }
+        int[] warmth = new int[256];
+        for (int at = 1; at < pixels.length; at += 4) {
+            warmth[pixels[at] & 0xFF]++;
+        }
+        float heat = hottest(warmth);
+        if (fresh == null) {
+            Face old = piece.old.getFirst();
+            return new Face(old.x, old.y, old.z, old.dir, old.state, old.outer, old.corners, piece.peak, heat, pixels);
+        }
+        return new Face(fresh.x, fresh.y, fresh.z, fresh.dir, fresh.state, fresh.outside, fresh.quad, piece.peak, heat, pixels);
+    }
+
+    /** Makes one tile of two marks that lie over each other, as dark as they look together. */
+    static void stack(byte[] pixels, byte[] over) {
+        for (int at = 0; at < pixels.length; at += 4) {
+            int below = pixels[at] & 0xFF;
+            int above = over[at] & 0xFF;
+            int shades = shades(below) + shades(above);
+            int soot = Math.max(below, above);
+            if (shades(below) > 0 && shades(above) > 0) {
+                soot = Math.max(soot, SHADES[Math.min(shades, SHADES.length) - 1]);
+            }
+            pixels[at] = (byte) soot;
+            if (above > below) {
+                pixels[at + 3] = over[at + 3];
+            }
+            keepHeat(over, pixels, at);
+        }
+    }
+
+    /** In how many steps this much soot, of 255, comes to its shade: 0 if it can't be seen. */
+    private static int shades(int soot) {
+        int shades = 0;
+        while (shades < SHADES.length && soot >= SHADES[shades]) {
+            shades++;
+        }
+        return shades;
+    }
+
+    /** Puts the soot and heat that were there back wherever less would come in their place. */
+    static void keep(byte[] before, byte[] pixels) {
+        for (int at = 0; at < pixels.length; at += 4) {
+            int was = before[at] & 0xFF;
+            if (shades(was) > 0) {
+                pixels[at + 3] = before[at + 3];
+            }
+            pixels[at] = (byte) Math.max(was, pixels[at] & 0xFF);
+            keepHeat(before, pixels, at);
+        }
+    }
+
+    private static void keepHeat(byte[] from, byte[] pixels, int at) {
+        if ((from[at + 1] & 0xFF) > (pixels[at + 1] & 0xFF)) {
+            pixels[at + 1] = from[at + 1];
+            pixels[at + 2] = from[at + 2];
+        }
+    }
+
+    private static byte[] paintTile(Candidate candidate, int seed) {
         float[][] corners = FACE_CORNERS[candidate.dir.ordinal()];
         float[] quad = candidate.quad;
         float a0 = quad[3];
@@ -1068,7 +1409,6 @@ public final class Scorch {
         float aWide = Math.max(quad[13] - a0, 0.001F);
         float bWide = Math.max(quad[14] - b0, 0.001F);
         byte[] pixels = new byte[TILE * TILE * 4];
-        int[] warmth = new int[256];
         float[] local = new float[3];
         for (int row = 0; row < TILE; row++) {
             for (int column = 0; column < TILE; column++) {
@@ -1081,10 +1421,9 @@ public final class Scorch {
                 }
                 paint(pixels, (row * TILE + column) * 4, between(candidate.soot, candidate.cells, a, b), between(candidate.heat, candidate.cells, a, b),
                     (candidate.x + local[0]) * TILE, (candidate.y + local[1]) * TILE, (candidate.z + local[2]) * TILE, seed);
-                warmth[pixels[(row * TILE + column) * 4 + 1] & 0xFF]++;
             }
         }
-        return new Face(candidate.x, candidate.y, candidate.z, candidate.dir, candidate.state, candidate.outside, quad, candidate.peak, hottest(warmth), pixels);
+        return pixels;
     }
 
     /** How hot at least {@value #SMOKING_PIXELS} of a face's pixels are, by how many there are of each heat. */
@@ -1371,22 +1710,29 @@ public final class Scorch {
             if (level != null && patch.baking != null && patch.baking.isDone()) {
                 adopt(level, patch);
             }
-            if (patch.faces.isEmpty() || !frustum.isVisible(patch.bounds)) {
-                continue;
-            }
-            if (patch.forPack != forPack) {
-                patch.forPack = forPack;
-                patch.send();
-            }
-            float time = patch.age + partialTick;
-            float left = patch.sootLeft(time);
-            if (left > 0.01F) {
-                drawn.add(new ScorchRenderer.Submit(patch.mesh, patch.origin.subtract(eye).toVector3f(), color(patch.sootColor, left),
-                    color(patch.emberColor, patch.hasActiveEmbers(time) ? patch.heat.strength() : 0.0F), time, patch.emberTicks));
+            draw(drawn, patch, frustum, eye, forPack, partialTick);
+            for (Patch other : patch.swallowed) {
+                draw(drawn, other, frustum, eye, forPack, partialTick);
             }
         }
         if (!drawn.isEmpty()) {
             particles.add(new State(drawn));
+        }
+    }
+
+    private static void draw(List<ScorchRenderer.Submit> drawn, Patch patch, Frustum frustum, Vec3 eye, boolean forPack, float partialTick) {
+        if (patch.faces.isEmpty() || !frustum.isVisible(patch.bounds)) {
+            return;
+        }
+        if (patch.forPack != forPack) {
+            patch.forPack = forPack;
+            patch.send();
+        }
+        float time = patch.age + partialTick;
+        float left = patch.sootLeft(time);
+        if (left > 0.01F) {
+            drawn.add(new ScorchRenderer.Submit(patch.mesh, patch.origin.subtract(eye).toVector3f(), color(patch.sootColor, left),
+                color(patch.emberColor, patch.hasActiveEmbers(time) ? patch.heat.strength() : 0.0F), time, patch.emberTicks));
         }
     }
 
@@ -1406,6 +1752,23 @@ public final class Scorch {
         return PATCHES.get(index).bakeWait;
     }
 
+    static int patchSwallowedCount(int index) {
+        return PATCHES.get(index).swallowed.size();
+    }
+
+    /** What the next bake of a mark goes by. */
+    static Blast patchBlast(int index) {
+        Patch patch = PATCHES.get(index);
+        double minSpotY = patch.spots.stream().mapToDouble(spot -> spot.pos.y).min().orElse(patch.center.y);
+        return new Blast(patch.center, patch.radius, reach(patch.radius), patch.seed, List.copyOf(patch.spots), Math.min(minSpotY, patch.center.y));
+    }
+
+    static void waitForTest(int index, int ticks) {
+        Patch patch = PATCHES.get(index);
+        patch.waited += ticks;
+        patch.bakeWait = Math.max(patch.bakeWait - ticks, 1);
+    }
+
     static int patchSpotCount(int index) {
         return PATCHES.get(index).spots.size();
     }
@@ -1418,5 +1781,24 @@ public final class Scorch {
         Patch patch = PATCHES.get(index);
         patch.age = age;
         patch.baked = baked;
+    }
+
+    static float patchUrgency(int index) {
+        return PATCHES.get(index).urgency();
+    }
+
+    static void nearGroundForTest(int index) {
+        PATCHES.get(index).nearGround = true;
+    }
+
+    static void bakingForTest(int index) {
+        PATCHES.get(index).baking = new CompletableFuture<>();
+    }
+
+    static void bakedForTest(int index, List<Face> faces) {
+        Patch patch = PATCHES.get(index);
+        patch.faces = new ArrayList<>(faces);
+        patch.baked = true;
+        patch.bakeWait = 0;
     }
 }

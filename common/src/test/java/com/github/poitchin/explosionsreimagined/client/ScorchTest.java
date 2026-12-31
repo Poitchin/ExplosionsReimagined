@@ -1,16 +1,30 @@
 package com.github.poitchin.explosionsreimagined.client;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.poitchin.explosionsreimagined.blast.Heat;
 import com.github.poitchin.explosionsreimagined.blast.HotGround;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Random;
 import java.util.Set;
+import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.Strategy;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.AfterEach;
@@ -280,11 +294,14 @@ class ScorchTest {
     void evictionProtectsFreshMajorCraterFromStrayTnt() {
         // Fresh major crater at the origin, aged slightly while stray TNT keep landing outside mergeReach.
         Scorch.addMark(new Vec3(0.5, 64.0, 0.5), 24.0F, BlastProfile.USUAL, 0x808080, false);
+        Scorch.bakedForTest(0, List.of(top(0, 100, 0, 11)));
         Scorch.agePatchForTest(0, 40.0F, true);
-        for (int i = 1; i <= 30; i++) {
+        for (int i = 1; i <= 40; i++) {
             Scorch.addMark(new Vec3(i * 40.0, 64.0, 0.5), 4.0F, BlastProfile.USUAL, 0x808080, false);
+            Scorch.bakedForTest(i, List.of(top(i * 40, 100, 0, 11)));
         }
-        assertEquals(24, Scorch.patchCount());
+        Scorch.makeRoom();
+        assertEquals(32, Scorch.patchCount());
         boolean majorSurvived = false;
         for (int i = 0; i < Scorch.patchCount(); i++) {
             majorSurvived |= Scorch.patchRadius(i) >= 24.0F;
@@ -297,6 +314,84 @@ class ScorchTest {
     }
 
     @Test
+    void blastsThatLeaveNothingNeverTakeSootOffTheGround() {
+        // As many marks with soot as there may be, then a chain that throws TNT all over the sky.
+        for (int i = 0; i < 32; i++) {
+            Scorch.addMark(new Vec3(i * 40.0, 64.0, 0.5), 4.0F, BlastProfile.USUAL, 0x808080, false);
+            Scorch.bakedForTest(i, List.of(top(i * 40, 100, 0, 11)));
+            Scorch.agePatchForTest(i, 100.0F, true);
+        }
+        for (int i = 0; i < 100; i++) {
+            Scorch.addMark(new Vec3(i * 40.0, 200.0, 0.5), 4.0F, BlastProfile.USUAL, 0x808080, false);
+            Scorch.makeRoom();
+        }
+        assertEquals(32 + 64, Scorch.patchCount(), "and those that wait don't pile up either");
+        for (int i = 0; i < 32; i++) {
+            assertEquals(0, Scorch.patchBakeWait(i), "still the one with soot");
+            assertTrue(Scorch.patchBounds(i).contains(i * 40.0, 64.0, 0.5));
+        }
+    }
+
+    @Test
+    void cratersThatWaitForSootOutlastBlastsInMidAir() {
+        // One being baked, one seen to be at the ground, and one whose first soot was all dug away since.
+        for (int i = 0; i < 3; i++) {
+            Scorch.addMark(new Vec3(i * 40.0, 64.0, 0.5), 4.0F, BlastProfile.USUAL, 0x808080, false);
+        }
+        Scorch.bakingForTest(0);
+        Scorch.nearGroundForTest(1);
+        Scorch.bakedForTest(2, List.of());
+        Scorch.agePatchForTest(2, 30.0F, true);
+        for (int i = 0; i < 100; i++) {
+            Scorch.addMark(new Vec3(i * 40.0, 200.0, 0.5), 4.0F, BlastProfile.USUAL, 0x808080, false);
+        }
+        assertEquals(64, Scorch.patchCount());
+        for (int i = 0; i < 3; i++) {
+            assertTrue(Scorch.patchBounds(i).contains(i * 40.0, 64.0, 0.5), "mark " + i);
+        }
+        assertFalse(Scorch.patchBounds(3).contains(3 * 40.0, 64.0, 0.5));
+    }
+
+    @Test
+    void onlyAirLooksNoFurtherThanTheReach() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        Strategy<BlockState> strategy = Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY);
+        Map<BlockPos, LevelChunkSection> sections = new HashMap<>();
+        Scorch.Sections at = (x, y, z) -> sections.computeIfAbsent(new BlockPos(x, y, z),
+            pos -> new LevelChunkSection(new PalettedContainer<>(Blocks.AIR.defaultBlockState(), strategy), null));
+        // Across the corner of eight chunks' sections, west of and below zero too.
+        assertTrue(Scorch.onlyAir(-5, -6, -7, 5, 6, 7, at));
+        assertEquals(8, sections.size());
+        for (int[] block : new int[][]{{-5, -6, -7}, {5, 6, 7}, {-1, 0, -1}, {5, -6, 0}}) {
+            LevelChunkSection section = at.at(block[0] >> 4, block[1] >> 4, block[2] >> 4);
+            section.setBlockState(block[0] & 15, block[1] & 15, block[2] & 15, Blocks.DIRT.defaultBlockState());
+            assertFalse(Scorch.onlyAir(-5, -6, -7, 5, 6, 7, at), Arrays.toString(block));
+            section.setBlockState(block[0] & 15, block[1] & 15, block[2] & 15, Blocks.AIR.defaultBlockState());
+        }
+        // One block out of reach, in sections that are looked through.
+        at.at(-1, -1, -1).setBlockState(-6 & 15, -6 & 15, -7 & 15, Blocks.DIRT.defaultBlockState());
+        at.at(0, 0, 0).setBlockState(5, 7, 7, Blocks.DIRT.defaultBlockState());
+        assertTrue(Scorch.onlyAir(-5, -6, -7, 5, 6, 7, at));
+    }
+
+    @Test
+    void bigCratersDontQueueBehindStrayBlasts() {
+        // The middle of a big chain, with a scrap of its first soot left, and two single blasts that came long before.
+        Scorch.addMark(new Vec3(0.5, 64.0, 0.5), 24.0F, BlastProfile.USUAL, 0x808080, false);
+        Scorch.bakedForTest(0, List.of(top(0, 100, 0, 11)));
+        Scorch.waitForTest(0, 10);
+        for (int i = 1; i <= 2; i++) {
+            Scorch.addMark(new Vec3(i * 100.0, 64.0, 0.5), 4.0F, BlastProfile.USUAL, 0x808080, false);
+            Scorch.waitForTest(i, 14);
+        }
+        assertTrue(Scorch.patchUrgency(0) > Scorch.patchUrgency(1));
+        // Of two alike, the bare one goes first.
+        Scorch.bakedForTest(2, List.of(top(200, 100, 0, 11)));
+        assertTrue(Scorch.patchUrgency(1) > Scorch.patchUrgency(2));
+    }
+
+    @Test
     void sameTickBlockUpdatesBakeImmediatelyAndBakedChainsDebounce() {
         Vec3 center = new Vec3(0.5, 64.0, 0.5);
         // Crater block update arrives earlier in the same tick before Scorch.addMark runs.
@@ -304,9 +399,11 @@ class ScorchTest {
         Scorch.addMark(center, 4.0F, BlastProfile.USUAL, 0x808080, false);
         assertEquals(1, Scorch.patchBakeWait(0));
 
-        // Once already baked, absorbing more blasts from a chain debounces instead of thrashing every 3 ticks.
+        // Once already baked, a wide mark absorbing more blasts from a chain debounces instead of thrashing every 3 ticks.
+        Scorch.addMark(center, 12.0F, BlastProfile.USUAL, 0x808080, false);
         Scorch.agePatchForTest(0, 5.0F, true);
         Scorch.addMark(center.add(2.0, 0.0, 0.0), 4.0F, BlastProfile.USUAL, 0x808080, false);
+        assertEquals(1, Scorch.patchCount());
         assertTrue(Scorch.patchBakeWait(0) > 3, "expected debounced rebake delay, got " + Scorch.patchBakeWait(0));
     }
 
@@ -398,5 +495,174 @@ class ScorchTest {
         // The back of the outer wall at x = 8 faces away from every sub-blast and stays completely clean.
         assertEquals(null, Scorch.evaluateFace(sight, blast, new BlockPos(8, 64, 0), null, whole, true, Direction.EAST, true, Set.of(), 4));
         assertEquals(null, Scorch.evaluateFace(sight, blast, new BlockPos(10, 63, 0), null, whole, true, Direction.UP, true, Set.of(), 4));
+    }
+
+    /** The soot, heat and shade of every pixel on top of the field, after a bake of all marks as they are now. */
+    private static Map<Long, byte[]> tops(Scorch.Baked baked) {
+        Map<Long, byte[]> tops = new HashMap<>();
+        for (Scorch.Face face : baked.faces()) {
+            if (face.dir == Direction.UP) {
+                tops.put(BlockPos.asLong(face.x, face.y, face.z), face.pixels);
+            }
+        }
+        return tops;
+    }
+
+    private static Scorch.Baked bake(Scorch.Blast blast, List<Scorch.Face> before) {
+        ScorchSight sight = field();
+        if (blast.spots().size() > 1) {
+            sight.fireball(blast.center(), blast.radius(), blast.spots().stream().map(Scorch.Spot::pos).toList());
+        } else {
+            sight.fireball(blast.center(), blast.radius());
+        }
+        AABB whole = new AABB(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+        List<Scorch.Candidate> candidates = new ArrayList<>();
+        for (int x = -12; x <= 12; x++) {
+            for (int z = -12; z <= 12; z++) {
+                Scorch.Candidate candidate = Scorch.evaluateFace(sight, blast, new BlockPos(x, 63, z), null, whole, true, Direction.UP, true, Set.of(), 4);
+                if (candidate != null) {
+                    candidates.add(candidate);
+                }
+            }
+        }
+        return Scorch.paintFaces(candidates, before, blast.seed());
+    }
+
+    private static int thinned(Map<Long, byte[]> before, Map<Long, byte[]> after) {
+        int thinned = 0;
+        for (Map.Entry<Long, byte[]> was : before.entrySet()) {
+            byte[] now = after.get(was.getKey());
+            for (int at = 0; at < 1024; at += 4) {
+                thinned += now == null ? (was.getValue()[at] == 0 ? 0 : 1) : (now[at] & 0xFF) < (was.getValue()[at] & 0xFF) ? 1 : 0;
+            }
+        }
+        return thinned;
+    }
+
+    @Test
+    void sootOnTheGroundNeverThinsAsMoreBlastsJoin() {
+        int withoutKeeping = 0;
+        for (int run = 0; run < 6; run++) {
+            Scorch.clear();
+            Random random = new Random(run);
+            Scorch.Baked last = null;
+            for (int i = 0; i < 8; i++) {
+                double angle = random.nextDouble() * Math.TAU;
+                double away = 3.0 * Math.sqrt(random.nextDouble());
+                Scorch.addMark(new Vec3(Math.cos(angle) * away, 64.06, Math.sin(angle) * away), 2.0F, BlastProfile.USUAL, 0x808080, false);
+                assertEquals(1, Scorch.patchCount());
+                Scorch.Blast blast = Scorch.patchBlast(0);
+                if (last == null) {
+                    last = bake(blast, List.of());
+                    continue;
+                }
+                Scorch.Baked next = bake(blast, last.faces());
+                assertEquals(0, thinned(tops(last), tops(next)), "blast " + i + " of run " + run);
+                withoutKeeping += thinned(tops(last), tops(bake(blast, List.of())));
+                last = next;
+            }
+        }
+        assertTrue(withoutKeeping > 0, "the marks should have moved, or this shows nothing");
+    }
+
+    @Test
+    void marksThatLieOverEachOtherStayAsDarkAsOne() {
+        byte[] below = {(byte) 60, 10, 1, 11, (byte) 100, 30, 1, 11, (byte) 200, 0, 1, 11, 0, 0, 0, 0};
+        byte[] above = {(byte) 90, 20, 2, 22, (byte) 60, 20, 2, 22, (byte) 60, 0, 2, 22, (byte) 60, 0, 2, 22};
+        Scorch.stack(below, above);
+        // Two of the thinnest shade look like the next one, and one more like the darkest.
+        assertArrayEquals(new byte[] {97, 20, 2, 22, (byte) 148, 30, 1, 11, (byte) 200, 0, 1, 11, 60, 0, 0, 22}, below);
+    }
+
+    private static Scorch.Face top(int x, int soot, int heat, int shade) {
+        byte[] pixels = new byte[Scorch.TILE * Scorch.TILE * 4];
+        for (int at = 0; at < pixels.length; at += 4) {
+            pixels[at] = (byte) soot;
+            pixels[at + 1] = (byte) heat;
+            pixels[at + 3] = (byte) shade;
+        }
+        float[] corners = {0, 1, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0};
+        return new Scorch.Face(x, 63, 0, Direction.UP, null, true, corners, soot / 255.0F, heat / 255.0F, pixels);
+    }
+
+    @Test
+    void bakesAddToSeveralMarksAtOnce() {
+        // Two marks lie over each other, and a new blast reaches only one of the two blocks.
+        List<Scorch.Face> before = List.of(top(0, 100, 0, 11), top(50, 100, 0, 11), top(0, 60, 40, 22), top(50, 60, 40, 22));
+        float[] soot = new float[25];
+        Arrays.fill(soot, 0.3F);
+        Scorch.Candidate fresh = new Scorch.Candidate(0, 63, 0, Direction.UP, null, true, before.getFirst().corners, soot, new float[25], 4, 0.3F);
+        Scorch.Baked baked = Scorch.paintFaces(List.of(fresh), before, 42);
+        assertEquals(2, baked.faces().size());
+        for (Scorch.Face face : baked.faces()) {
+            for (int at = 0; at < face.pixels.length; at += 4) {
+                assertTrue((face.pixels[at] & 0xFF) >= 148, "as dark as both were together, at x = " + face.x);
+                assertTrue((face.pixels[at + 1] & 0xFF) >= 40, "and as hot as the hotter one");
+            }
+        }
+        // What is still on screen, or in another bake, stays as it was.
+        assertEquals(100, before.getFirst().pixels[0]);
+        assertEquals(0, before.getFirst().pixels[1]);
+    }
+
+    @Test
+    void boundsStillHoldTheSootOfEarlierBlasts() {
+        // Two big blasts whose middle ends up between them, and out of reach of where the first one's soot went.
+        Scorch.addMark(new Vec3(0.5, 64.0, 0.5), 24.0F, BlastProfile.USUAL, 0x808080, false);
+        AABB first = Scorch.patchBounds(0);
+        Scorch.addMark(new Vec3(28.5, 64.0, 0.5), 24.0F, BlastProfile.USUAL, 0x808080, false);
+        assertEquals(1, Scorch.patchCount());
+        assertEquals(first, Scorch.patchBounds(0).intersect(first));
+
+        // And a neighbour that is swallowed.
+        Scorch.clear();
+        Scorch.addMark(new Vec3(0.5, 64.0, 0.5), 4.0F, BlastProfile.USUAL, 0x808080, false);
+        Scorch.addMark(new Vec3(8.5, 64.0, 0.5), 4.0F, BlastProfile.USUAL, 0x808080, false);
+        AABB swallowed = Scorch.patchBounds(1);
+        Scorch.addMark(new Vec3(4.5, 64.0, 0.5), 4.0F, BlastProfile.USUAL, 0x808080, false);
+        assertEquals(1, Scorch.patchCount());
+        assertEquals(swallowed, Scorch.patchBounds(0).intersect(swallowed));
+    }
+
+    @Test
+    void chainsThatBreakNothingDontPutTheirFirstSootOff() {
+        // No block changes, so nothing says that the crater is there.
+        Vec3 center = new Vec3(0.5, 64.0, 0.5);
+        Scorch.addMark(center, 4.0F, BlastProfile.USUAL, 0x808080, false);
+        assertEquals(3, Scorch.patchBakeWait(0));
+        for (int waited = 1; waited <= 5; waited++) {
+            Scorch.waitForTest(0, 1);
+            Scorch.addMark(center, 4.0F, BlastProfile.USUAL, 0x808080, false);
+            assertEquals(Math.min(3, 6 - waited), Scorch.patchBakeWait(0));
+        }
+    }
+
+    @Test
+    void swallowedMarksStayUntilTheirSootIsTakenOver() {
+        Scorch.addMark(new Vec3(0.5, 64.0, 0.5), 4.0F, BlastProfile.USUAL, 0x808080, false);
+        Scorch.addMark(new Vec3(8.5, 64.0, 0.5), 4.0F, BlastProfile.USUAL, 0x808080, false);
+        Scorch.agePatchForTest(0, 5.0F, true);
+        Scorch.agePatchForTest(1, 5.0F, true);
+        Scorch.addMark(new Vec3(4.5, 64.0, 0.5), 4.0F, BlastProfile.USUAL, 0x808080, false);
+        assertEquals(1, Scorch.patchCount());
+        assertEquals(1, Scorch.patchSwallowedCount(0));
+    }
+
+    @Test
+    void steadyChainsDontPutTheirSootOffForLong() {
+        Vec3 center = new Vec3(0.5, 64.0, 0.5);
+        Scorch.addMark(center, 2.0F, BlastProfile.USUAL, 0x808080, false);
+        Scorch.agePatchForTest(0, 5.0F, true);
+        Scorch.addMark(center, 2.0F, BlastProfile.USUAL, 0x808080, false);
+        assertEquals(3, Scorch.patchBakeWait(0));
+        Scorch.waitForTest(0, 2);
+        Scorch.addMark(center, 2.0F, BlastProfile.USUAL, 0x808080, false);
+        assertEquals(3, Scorch.patchBakeWait(0));
+        Scorch.waitForTest(0, 2);
+        Scorch.addMark(center, 2.0F, BlastProfile.USUAL, 0x808080, false);
+        assertEquals(2, Scorch.patchBakeWait(0));
+        Scorch.waitForTest(0, 1);
+        Scorch.addMark(center, 2.0F, BlastProfile.USUAL, 0x808080, false);
+        assertEquals(1, Scorch.patchBakeWait(0));
     }
 }

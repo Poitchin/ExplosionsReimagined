@@ -1,10 +1,18 @@
 // The colours of soot and embers, by a pixel that says how much soot, how hot, when it flickers, and which shade of soot.
 // Needs DynamicTransforms, filled in as scorch.vsh says.
 
-// Flat shades only, as if drawn by hand. Wearing off lowers all of it, so a mark goes pixel by pixel, from its rim inwards.
+// How dark soot this thick can still be: it goes through the shades below without a step, and on to nothing.
+float worn(float amount) {
+    return amount < 0.22 ? mix(0.0, 0.42, clamp((amount - 0.06) / 0.16, 0.0, 1.0))
+        : amount < 0.38 ? mix(0.42, 0.68, (amount - 0.22) / 0.16)
+        : mix(0.68, 0.88, clamp((amount - 0.38) / 0.20, 0.0, 1.0));
+}
+
+// Flat shades only, as if drawn by hand. Wearing off lowers all of it, so a mark goes pixel by pixel, from its rim inwards,
+// and each fades out softly. Fresh soot is never thin enough for that to show. Scorch.SHADES has the same limits.
 vec4 soot(vec4 pixel, float light) {
-    float amount = pixel.r - (1.0 - ColorModulator.a);
-    float alpha = amount > 0.58 ? 0.88 : amount > 0.38 ? 0.68 : amount > 0.22 ? 0.42 : 0.0;
+    float shades = pixel.r > 0.58 ? 0.88 : pixel.r > 0.38 ? 0.68 : pixel.r > 0.22 ? 0.42 : 0.0;
+    float alpha = min(shades, worn(pixel.r - (1.0 - ColorModulator.a)));
     float shade = pixel.a > 0.66 ? 2.3 : pixel.a > 0.40 ? 1.6 : 1.0;
     return vec4(ColorModulator.rgb * shade * light, alpha);
 }
